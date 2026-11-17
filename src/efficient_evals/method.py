@@ -10,7 +10,13 @@ import numpy as np
 import numpy.typing as npt
 
 from efficient_evals.data.frame import ItemFrame
-from efficient_evals.estimate.base import Estimator, FittedEstimator, Result
+from efficient_evals.estimate.base import (
+    Estimator,
+    FittedEstimator,
+    Result,
+    Results,
+    estimate_many,
+)
 from efficient_evals.select.base import Part, Selection, Selector
 
 if TYPE_CHECKING:
@@ -34,6 +40,10 @@ class Plan:
         return self.fitted.estimate(
             np.asarray(y, dtype=np.float64), level=level, method=self.method
         )
+
+    def estimate_many(self, scores: npt.ArrayLike, *, level: float = 0.95) -> Results:
+        """Estimates for several systems at once; `scores` is [system, item] in `item_ids` order."""
+        return estimate_many(self.fitted, scores, level=level, method=self.method)
 
 
 @dataclass(frozen=True)

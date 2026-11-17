@@ -1,0 +1,44 @@
+# Simple random sampling on every cached task. This reproduces docs/srs_results.md.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_srs_all_tasks.yaml
+#
+# Takes about four minutes. See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+
+tasks:
+  - {task: mmlu, context: {harness: open-llm-leaderboard-v1}}
+  - {task: hellaswag, context: {harness: open-llm-leaderboard-v1}}
+  - {task: arc_challenge, context: {harness: open-llm-leaderboard-v1}}
+  - {task: winogrande, context: {harness: open-llm-leaderboard-v1}}
+  - {task: gsm8k, context: {harness: open-llm-leaderboard-v1}}
+  - {task: truthfulqa, context: {harness: open-llm-leaderboard-v1}}
+  - {task: mmlu_pro, context: {harness: open-llm-leaderboard-v2}}
+  - {task: bbh, context: {harness: open-llm-leaderboard-v2}}
+  - {task: gpqa, context: {harness: open-llm-leaderboard-v2}}
+  - {task: math_level5, context: {harness: open-llm-leaderboard-v2}}
+  - {task: musr, context: {harness: open-llm-leaderboard-v2}}
+  - {task: mmlu_pro, context: {harness: helm-capabilities}}
+  - {task: gpqa, context: {harness: helm-capabilities}}
+  - {task: ifeval, context: {harness: helm-capabilities}}
+  - {task: omni_math, context: {harness: helm-capabilities}}
+  - {task: wildbench, context: {harness: helm-capabilities}}
+
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 400}
+budgets: [50, 200, 500]
+replications: 1000
+level: 0.95
+seed: 0
+
+methods:
+  - name: srs-t
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: srs-z
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: z}
+  - name: srs-exact
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: exact}
+
+output: reports/srs_all_tasks.csv
