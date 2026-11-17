@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coding-agent-evals"
+version = "0.1.0"
+description = "Matched Inspect evaluations of four generic coding agent implementations"
+requires-python = ">=3.12"
+dependencies = [
+  "inspect-ai==0.3.290",
+  "inspect-evals[swe_bench]==0.29.0",
+  # inspect-evals 0.29 imports constants removed in swebench 5.x.
+  "swebench==3.0.17",
+  "langgraph==1.2.22",
+  "pydantic-monty==1.6.0",
+  "openai==3.52.0",
+  "anthropic==2.9.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "pytest-asyncio==1.5.0"]
+
+[project.scripts]
+agent-evals = "agent_evals.runner:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_evals*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
