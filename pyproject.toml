@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prime-bench-research"
+version = "0.1.0"
+description = "Compute-efficient, model-agnostic benchmark evaluation research prototype"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.14",
+  "pandas>=2.0",
+  "matplotlib>=3.8",
+  "pytest>=8.0",
+  "inspect-ai>=0.3.0",
+  "mteb>=2.0.0",
+  "transformers>=4.45.0",
+  "sentence-transformers>=3.0.0",
+  "torch>=2.0.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

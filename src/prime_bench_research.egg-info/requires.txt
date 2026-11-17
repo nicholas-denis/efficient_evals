@@ -1,0 +1,10 @@
+numpy>=2.0
+scipy>=1.14
+pandas>=2.0
+matplotlib>=3.8
+pytest>=8.0
+inspect-ai>=0.3.0
+mteb>=2.0.0
+transformers>=4.45.0
+sentence-transformers>=3.0.0
+torch>=2.0.0

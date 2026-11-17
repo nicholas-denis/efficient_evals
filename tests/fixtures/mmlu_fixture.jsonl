@@ -1,0 +1,20 @@
+{"id":"bio-1","question":"Which organelle is mainly responsible for ATP generation in eukaryotic cells?","subject":"biology","choices":["Nucleus","Mitochondrion","Ribosome","Golgi apparatus"],"answer":"B"}
+{"id":"bio-2","question":"Which macromolecule stores genetic information in most organisms?","subject":"biology","choices":["Protein","DNA","Lipid","Carbohydrate"],"answer":"B"}
+{"id":"bio-3","question":"What is the primary function of red blood cells?","subject":"biology","choices":["Fight infection","Carry oxygen","Digest food","Transmit nerve signals"],"answer":"B"}
+{"id":"bio-4","question":"Which process converts light energy into chemical energy in plants?","subject":"biology","choices":["Respiration","Fermentation","Photosynthesis","Osmosis"],"answer":"C"}
+{"id":"bio-5","question":"Which blood component is primarily responsible for clotting?","subject":"biology","choices":["Platelets","White blood cells","Red blood cells","Plasma"],"answer":"A"}
+{"id":"bio-6","question":"Which organ filters blood and produces urine in humans?","subject":"biology","choices":["Liver","Kidney","Pancreas","Spleen"],"answer":"B"}
+{"id":"bio-7","question":"Which molecule carries amino acids to the ribosome during protein synthesis?","subject":"biology","choices":["mRNA","tRNA","DNA","ATP"],"answer":"B"}
+{"id":"bio-8","question":"Which structure controls what enters and leaves a cell?","subject":"biology","choices":["Cell wall","Cell membrane","Nucleus","Cytoplasm"],"answer":"B"}
+{"id":"bio-9","question":"What is the main function of chlorophyll?","subject":"biology","choices":["Store water","Absorb light energy","Break down sugars","Transport minerals"],"answer":"B"}
+{"id":"bio-10","question":"Which cell type is the basic unit of the nervous system?","subject":"biology","choices":["Neuron","Myocyte","Erythrocyte","Osteocyte"],"answer":"A"}
+{"id":"cs-1","question":"Which data structure uses FIFO ordering?","subject":"computer_science","choices":["Stack","Queue","Tree","Hash map"],"answer":"B"}
+{"id":"cs-2","question":"What does O(1) time complexity typically indicate?","subject":"computer_science","choices":["Linear growth","Constant-time access","Exponential growth","Quadratic growth"],"answer":"B"}
+{"id":"cs-3","question":"Which algorithm is used to sort a list by repeatedly selecting the minimum element?","subject":"computer_science","choices":["Merge sort","Selection sort","Breadth-first search","Quick sort"],"answer":"B"}
+{"id":"cs-4","question":"Which language feature enables a function to call itself?","subject":"computer_science","choices":["Recursion","Iteration","Inheritance","Polymorphism"],"answer":"A"}
+{"id":"cs-5","question":"Which of these is an example of a hash table operation?","subject":"computer_science","choices":["Push","Pop","Lookup","Rotate"],"answer":"C"}
+{"id":"cs-6","question":"What does a compiler typically do?","subject":"computer_science","choices":["Executes machine code","Translates source code to machine code","Stores data in memory","Tracks network packets"],"answer":"B"}
+{"id":"cs-7","question":"Which of these is a network protocol used to retrieve web pages?","subject":"computer_science","choices":["SMTP","HTTP","FTP","SSH"],"answer":"B"}
+{"id":"cs-8","question":"Which data structure is best described as a hierarchical tree?","subject":"computer_science","choices":["Graph","Heap","Linked list","Binary tree"],"answer":"D"}
+{"id":"cs-9","question":"Which algorithmic approach solves problems by dividing them into smaller subproblems?","subject":"computer_science","choices":["Greedy","Dynamic programming","Insertion","Traversal"],"answer":"B"}
+{"id":"cs-10","question":"Which term describes a variable that is shared across all instances of a class?","subject":"computer_science","choices":["Local variable","Instance attribute","Class attribute","Parameter"],"answer":"C"}
