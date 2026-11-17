@@ -3,8 +3,10 @@
 Efficient benchmark evaluation through item subsetting and statistical inference.
 Requires Python 3.12 or newer; `.python-version` selects 3.12 for local development.
 
-**Status.** Working today: dataset download and conversion, and the result cache. The
-evaluation methods (selectors, estimators, the Inspect integration) are not implemented yet.
+**Status.** Working today: dataset download and conversion, the result cache, and the core
+interfaces for methods (item frame, score matrix, splits, selections, estimators). The
+[Wiki](#wiki) section explains them. The subsetting methods themselves and the Inspect
+integration are not implemented yet.
 
 ## Quickstart
 
@@ -58,8 +60,11 @@ For subsequent Git Bash sessions, just run `source .venv/bin/activate` from the
 repository root. In PowerShell, run `& .\.venv\Scripts\Activate.ps1`.
 Use `deactivate` to leave the environment. `.venv/` is local and excluded from Git.
 
-Optional extras are `irt` (PyTorch) and `inspect` (Inspect AI). For example,
-`uv pip install -e ".[dev,inspect]"` installs the Inspect integration dependency.
+Optional extras are `irt` (`py-irt`, which brings PyTorch and Pyro; a large download) and
+`inspect` (Inspect AI). For example, `uv pip install -e ".[dev,irt]"` adds IRT fitting.
+
+pandas is pinned below version 3 because `py-irt` requires it. If your environment was
+created before the pin, run the install command again to switch.
 The core package does not require either extra.
 
 ### 2. Download the datasets
@@ -228,20 +233,295 @@ cache.scopes()                                            # every (task, context
 - **Rows** are single results in a SQLite table. `put` and `get_or_run` write here.
 - A lookup checks the blocks first, then the rows.
 
+## Wiki
+
+What the code is built from, why each piece exists, and how to use it. It covers what is
+implemented today. The subsetting methods themselves (random sampling, anchor points,
+tinyBenchmarks-style, BestRand) are the next step and will plug into these pieces.
+
+### The problem and the flow
+
+A benchmark task has N items. Running a system on all of them is expensive. We want to run it
+on a small subset and still say what it would have scored on all N, ideally with a confidence
+interval.
+
+Every method does this in the same four moves:
+
+```text
+1. choose items      Selector(s)  ──►  Selection    which items, and how they were chosen
+2. prepare           Estimator.fit ──► Plan         anything learned from past systems
+3. get the scores    result cache                   look up, or run only what is missing
+4. estimate          Plan.estimate(y) ──► Result    estimate, interval, kind of interval
+```
+
+Splitting a method into a selector and an estimator is the main design choice. It lets us
+combine them freely (the same anchors with three different estimators, as tinyBenchmarks does),
+and it lets an estimator check how the items were chosen before it claims anything.
+
+### Vocabulary
+
+| Term | Meaning |
+|---|---|
+| System | Whatever is evaluated: a model served by a provider. Key: `SystemKey(provider, model)` |
+| Item | One unit of a task that gets a score: a question, a prompt, a query |
+| Score | One number in [0, 1] per (system, item). Binary correctness is the common case |
+| Task and context | The benchmark, plus the settings that define a score (harness, score name, judge, ...) |
+| Frame | The full list of a task's items. Its size is N |
+| Target quantity | A system's mean score over the whole frame |
+| History systems | Systems with full results, which a method may learn from |
+| Target systems | Held-out systems we pretend are new. Their full results give the truth to compare with |
+| Take-all item | An item a method always includes, so its inclusion probability is 1 |
+
+### Result cache: `ResultCache`
+
+**What.** A store of item-level scores, keyed by task, item, provider, model, context and
+repeat. See [Result cache](#result-cache) above for the key and the storage.
+
+**Why.** Endpoint calls cost money and time, so a score is computed once. The downloaded
+datasets sit in the same store, which means a method can't tell a looked-up score from a
+freshly run one. Testing a method on a published dataset and running it on a live endpoint
+use the same code.
+
+**How.** `cache.get_or_run(task, system, item_ids, runner, context)` returns the scores,
+calling `runner` only for items that are missing. Passing `None` as the runner means "cache
+only".
+
+### Item frame: `ItemFrame`
+
+**What.** The item ids of one task, in a fixed order. `frame.N` is the number of items,
+`frame.positions(ids)` gives their positions, and `frame.frame_hash` identifies the exact list.
+
+**Why.** A statement about "the whole benchmark" needs a fixed definition of the whole. A
+selection is always made from a frame, and an estimate is always about a frame.
+
+### Score matrix: `ScoreMatrix` and `load_scores`
+
+**What.** Scores `[system, item]` for many systems over one frame. `truth()` gives each
+system's mean over all items, `values(item_ids, systems)` gives the scores of chosen items,
+and `subset(systems=..., item_ids=...)` gives a smaller matrix.
+
+**Why.** History-based methods learn from the full results of past systems, and tests need
+the truth for target systems. Both are a matrix.
+
+**How.** `load_scores(cache, task, context)` reads every cached system of a task. It applies
+three rules, the last two of which can be switched off:
+
+- it reads repeat 0 only;
+- it keeps only systems with a score on every item (`complete_only`);
+- it drops systems that score 0 on every item (`drop_failed`). These are failed runs or
+  extremely weak models, and they add little. On MATH level 5 this removes 504 of 4,476
+  systems, and on GSM8K 382 of 5,000.
+
+Binary scores stay `uint8`, so the largest task (5,000 systems × 14,042 items) takes 70 MB and
+loads in about 0.1 s.
+
+### Splits: `split_systems`
+
+**What.** A division of systems into history and targets. The two never overlap.
+
+**Why.** To test a method we pretend the target systems are new: the method may look at
+history only, and the targets' full results are used to judge it. How the split is made
+decides how hard the test is, so there are three kinds:
+
+| Kind | Targets are | What it tests |
+|---|---|---|
+| `random` | a random share of the systems | the easy case: targets resemble history |
+| `chronological` | the newest systems | the realistic case: new systems come after the old ones |
+| `top_score` | the highest-scoring systems | extrapolation: targets are better than anything in history |
+
+**How.** `split_systems(systems, kind=..., targets=0.3, seed=0)` returns a `Split` with
+`history`, `targets` and `dropped`. The chronological kind needs dates, which
+`cache.system_meta()` supplies for the 4,425 systems of the newer leaderboard. Systems without
+a date are listed in `dropped`.
+
+### Parts and selections: `Part`, `Selection`
+
+**What.** A `Part` is one group of chosen items together with how they were chosen:
+
+| Field | Meaning |
+|---|---|
+| `item_ids` | The chosen items |
+| `kind` | `take_all` (always included) or `probability` (drawn at random) |
+| `pi` | Each item's inclusion probability: 1 for take-all items, the sampling probability otherwise |
+| `design` | A name for how it was chosen: `ids`, `srs`, `anchors`, ... |
+| `pool_size` | How many items it was drawn from: the frame, or what earlier parts left |
+| `meta` | Anything else worth recording: seed, configuration, weights |
+
+A `Selection` is one or more parts, in order, plus N.
+
+**Why.** How items were chosen decides what can be said afterwards. A random sample with known
+probabilities supports a confidence interval that needs no assumptions. A hand-picked or
+optimised subset doesn't. Recording the probabilities with the items lets every estimator see
+which case it is in.
+
+Parts exist so that a selection can mix the two cases. The plan for giving anchor points,
+tinyBenchmarks and BestRand a confidence interval is to add a small random sample to their own
+items: the method's items are take-all items with probability 1, and the random sample carries
+its sampling probability.
+
+```python
+from efficient_evals.data import ItemFrame
+from efficient_evals.select import Part, Selection
+
+frame = ItemFrame.of(f"q{j}" for j in range(1000))
+anchors = Part.take_all(frame.item_ids[:80], design="anchors", pool_size=1000)
+audit = Part.probability(frame.item_ids[500:520], 20 / 920, design="srs", pool_size=920)
+selection = Selection((anchors, audit), N=frame.N)
+
+selection.pi        # 1.0 eighty times, then 20/920 twenty times
+selection.covered   # True
+```
+
+`selection.covered` answers one question: did every item of the frame have a chance of being
+chosen? It is true when a random part was drawn from everything the earlier parts left. An
+interval that rests only on the random choice of items needs it. A selection made only of
+take-all items is not covered, so it can't have such an interval.
+
+### Selectors: `Selector`, `FixedIds`, `Custom`
+
+**What.** A selector chooses items from a frame and returns a `Part`. It gets the frame, the
+number of items wanted, the history matrix, a random generator, and the items already taken by
+earlier selectors (`exclude`).
+
+**Why.** One interface for every way of choosing items, from "these ids" to a method that
+clusters items on thousands of past systems. Selectors that learn from past systems declare
+`needs_history = True`, so a missing history fails early with a clear message.
+
+**How.** Two reference selectors exist today:
+
+- `FixedIds(ids)` takes a given list, as take-all items.
+- `Custom(function)` wraps any function `(frame, n, history, rng, exclude)` that returns a
+  list of ids or a `Part`.
+
+### Estimators and results: `Estimator`, `Mean`, `Result`
+
+**What.** An estimator has two steps. `fit(selection, frame, history=...)` prepares everything
+that doesn't depend on the new system, and returns an object whose `estimate(y)` turns the
+scores of the chosen items into a `Result`.
+
+**Why two steps.** Fitting can be expensive (an IRT model, cluster weights) and is the same for
+every system evaluated on that selection. Estimating is cheap and happens once per system.
+
+**Why `supports`.** Each estimator also has `supports(selection)`, which returns `False` for a
+selection it isn't valid for. A method with such a pair refuses to build, instead of
+returning a wrong number. `Mean`, the only estimator today, takes the plain average and
+supports single-part selections only: averaging 80 anchors with 20 random items would weight
+the two groups wrongly.
+
+**The result.** A `Result` holds the estimate, `n`, `N`, the method name, and optionally an
+interval with its level and standard error. `interval_kind` says what the interval rests on:
+
+| `interval_kind` | The interval is valid | Example |
+|---|---|---|
+| `design` | over the random choice of items, with no modelling assumptions | a random sample |
+| `model` | only if a fitted model is right | an IRT-based interval |
+| `none` | there is no interval | anchor points today |
+
+The label is there because intervals of different kinds look alike in a table but deserve
+different amounts of trust.
+
+### Methods and plans: `Method`, `Plan`
+
+**What.** A `Method` is a name, one or more selectors, and an estimator. `method.plan(frame,
+n, history=..., rng=...)` runs the selectors, checks that the estimator supports the result,
+fits it, and returns a `Plan`. The plan has the `item_ids` to evaluate and `estimate(y)`.
+
+**Why.** A method is what a config file names and what a results table compares. A plan
+separates "decide what to run" from "use the scores", with the endpoint calls in between. One
+plan can serve many systems.
+
+With several selectors, each draws from what the earlier ones left, and `plan` takes one size
+per selector, for example `method.plan(frame, [None, 20], ...)` for a fixed list followed by
+20 further items.
+
+### End to end
+
+```python
+import numpy as np
+from efficient_evals import Method
+from efficient_evals.data import ResultCache, load_scores, split_systems
+from efficient_evals.estimate import Mean
+from efficient_evals.select import FixedIds
+
+cache = ResultCache("data/cache")
+task = "mmlu_pro"
+context = {"harness": "open-llm-leaderboard-v2", "score": "correctness"}
+
+scores = load_scores(cache, task, context)             # 4,445 systems x 12,032 items
+split = split_systems(scores.systems, targets=0.3, seed=0)
+history = scores.subset(systems=split.history)         # what a method may learn from
+
+rng = np.random.default_rng(0)
+ids = [scores.frame.item_ids[j] for j in rng.choice(scores.frame.N, 200, replace=False)]
+method = Method("fixed-200", (FixedIds(ids),), Mean())
+plan = method.plan(scores.frame, history=history, rng=rng)
+
+target = split.targets[0]                              # a system we pretend is new
+y = cache.get_or_run(task, target, plan.item_ids, None, context).scores
+result = plan.estimate(y)
+
+truth = scores.truth()[scores.rows([target])[0]]
+print(f"estimate {result.estimate:.3f}, truth {truth:.3f}, interval: {result.interval_kind}")
+```
+
+On a live system the only change is the fourth argument of `get_or_run`: a function that runs
+the missing items. The Inspect adapter will supply it.
+
+### Methods from a config: `build_method`
+
+**What.** `build_method(config)` builds a `Method` from a dict, as loaded from YAML:
+
+```yaml
+name: my-fixed-subset
+selectors:
+  - {kind: ids, ids: ["12", "40", "41"]}
+estimator: {kind: mean}
+```
+
+**Why.** Studies compare many methods at many sizes. Naming them in a config keeps a study
+reproducible and keeps the method list out of the code. New kinds are registered with
+`registry.register_selector` and `registry.register_estimator`.
+
+### Simulated data: `simulate_irt`
+
+**What.** `simulate_irt(n_systems, n_items, dims=1, seed=0, clusters=0)` generates binary
+scores from an item response model, and returns the matrix with the abilities, item parameters
+and success probabilities that produced it.
+
+**Why.** On real data we know each system's true score but not why items behave as they do. On
+simulated data we know everything, so we can check that an estimator is unbiased, that an
+interval covers as often as it claims, and that a model recovers the parameters. The tests
+also run on it, so they need no downloaded data.
+
+### What is not here yet
+
+| Piece | Status |
+|---|---|
+| Simple random sampling with confidence intervals | next |
+| BestRand, anchor points, tinyBenchmarks-style selection | after that |
+| IRT fitting (through `py-irt`, the `irt` extra) | with the tinyBenchmarks-style method |
+| Replay harness, metrics and reports | alongside the methods |
+| Inspect adapter (the runner for live systems) | planned |
+| Estimator for mixed selections, giving intervals to the history-based methods | later, with prediction-powered inference |
+
+To add a selector or an estimator of your own, see [docs/methods.md](docs/methods.md).
+
 ## Layout
 
 ```text
 src/efficient_evals/
-  data/       # result cache (result_cache.py, cache_keys.py, cache_merge.py); later: item frames, splits
-  select/     # item selectors
-  estimate/   # estimators, intervals, results
+  data/       # result cache; item frame, score matrix, splits, simulated data
+  select/     # parts, selections, the selector interface; FixedIds and Custom
+  estimate/   # results, the estimator interface; Mean
+  method.py   # Method (selectors + estimator) and Plan
+  registry.py # build a method from a config dict
   models/     # IRT fitting and ability estimation
   evaluate/   # protocols, replay, metrics, reports, CLI
   adapters/   # framework integrations; Inspect imports belong here
 configs/      # cache_imports.yaml: which datasets go into the cache, and under which key
 scripts/      # fetch_*.py, build_cache.py, summarize_v0.py, check_bestrand_vs_faq.py
 tests/        # automated tests
-docs/         # specifications, decisions, and data documentation
+docs/         # methods.md: how to add a selector or an estimator
 data/         # local datasets and cache, excluded from git
 ```
 

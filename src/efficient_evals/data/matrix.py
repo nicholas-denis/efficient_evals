@@ -1,0 +1,126 @@
+"""Scores of many systems on the items of one task, read from the result cache."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+
+from .frame import ItemFrame
+from .result_cache import ResultCache, SystemKey
+
+FloatArray = npt.NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class ScoreMatrix:
+    """Scores [system, item] for a list of systems over an item frame.
+
+    `scores` keeps a compact dtype (uint8 for binary data). `mask`, when present, marks
+    the observed cells; unobserved cells hold 0 and must not be read as scores.
+    """
+
+    systems: tuple[SystemKey, ...]
+    frame: ItemFrame
+    scores: npt.NDArray[Any]
+    mask: npt.NDArray[np.bool_] | None = None
+    _row: dict[SystemKey, int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.scores.shape != (len(self.systems), self.frame.N):
+            raise ValueError(
+                f"scores {self.scores.shape} do not match "
+                f"{len(self.systems)} systems x {self.frame.N} items"
+            )
+        if self.mask is not None and self.mask.shape != self.scores.shape:
+            raise ValueError("mask must have the shape of scores")
+        row = {s: i for i, s in enumerate(self.systems)}
+        if len(row) != len(self.systems):
+            raise ValueError("systems must be unique")
+        object.__setattr__(self, "_row", row)
+
+    @property
+    def n_systems(self) -> int:
+        return len(self.systems)
+
+    @property
+    def complete(self) -> bool:
+        return self.mask is None or bool(self.mask.all())
+
+    def rows(self, systems: Sequence[SystemKey]) -> npt.NDArray[np.intp]:
+        try:
+            return np.fromiter((self._row[s] for s in systems), dtype=np.intp, count=len(systems))
+        except KeyError as ex:
+            raise KeyError(f"system {ex.args[0]!r} is not in the matrix") from None
+
+    def truth(self) -> FloatArray:
+        """Each system's mean score over the items it was observed on (all items if complete)."""
+        if self.mask is None:
+            return np.asarray(self.scores.mean(axis=1, dtype=np.float64))
+        counts = self.mask.sum(axis=1)
+        totals = np.where(self.mask, self.scores, 0).sum(axis=1, dtype=np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.asarray(totals / counts, dtype=np.float64)
+
+    def values(
+        self, item_ids: Sequence[str], systems: Sequence[SystemKey] | None = None
+    ) -> FloatArray:
+        """Scores [system, item] for the given items as float64; NaN where unobserved."""
+        cols = self.frame.positions(item_ids)
+        rows = np.arange(self.n_systems) if systems is None else self.rows(systems)
+        out = np.asarray(self.scores[np.ix_(rows, cols)], dtype=np.float64)
+        if self.mask is not None:
+            out[~self.mask[np.ix_(rows, cols)]] = np.nan
+        return out
+
+    def subset(
+        self,
+        *,
+        systems: Sequence[SystemKey] | None = None,
+        item_ids: Sequence[str] | None = None,
+    ) -> ScoreMatrix:
+        """The matrix restricted to some systems and/or items, in the order given."""
+        rows = np.arange(self.n_systems) if systems is None else self.rows(systems)
+        cols = np.arange(self.frame.N) if item_ids is None else self.frame.positions(item_ids)
+        grid = np.ix_(rows, cols)
+        return ScoreMatrix(
+            tuple(self.systems[i] for i in rows),
+            self.frame if item_ids is None else ItemFrame.of(item_ids),
+            np.ascontiguousarray(self.scores[grid]),
+            None if self.mask is None else np.ascontiguousarray(self.mask[grid]),
+        )
+
+
+def load_scores(
+    cache: ResultCache,
+    task: str,
+    context: Mapping[str, Any] | None = None,
+    *,
+    repeat: int = 0,
+    complete_only: bool = True,
+    drop_failed: bool = True,
+) -> ScoreMatrix:
+    """Read every cached system of (task, context) into a ScoreMatrix.
+
+    complete_only  keep only systems with a score on every item, so the result has no mask
+    drop_failed    drop systems that score 0 on every item, which are failed runs in practice
+    """
+    systems, item_ids, scores, mask = cache.read_scope(task, context, repeat=repeat)
+    if not systems:
+        raise KeyError(f"the cache has no results for task {task!r} with this context")
+    keep = np.ones(len(systems), dtype=bool)
+    if complete_only and mask is not None:
+        keep &= mask.all(axis=1)
+    if drop_failed:
+        observed = scores if mask is None else np.where(mask, scores, 0)
+        keep &= observed.any(axis=1)
+    if not keep.all():
+        scores = scores[keep]
+        mask = None if mask is None else mask[keep]
+        systems = [s for s, k in zip(systems, keep, strict=True) if k]
+    if mask is not None and bool(mask.all()):
+        mask = None
+    return ScoreMatrix(tuple(systems), ItemFrame.of(item_ids), scores, mask)

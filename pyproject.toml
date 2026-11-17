@@ -12,14 +12,14 @@ license = "Apache-2.0"
 dependencies = [
     "numpy",
     "scipy",
-    "pandas",
+    "pandas>=2.2,<3",  # py-irt (the irt extra) requires pandas<3; pinned here so every setup matches
     "pyarrow",
     "pydantic",
     "pyyaml",
 ]
 
 [project.optional-dependencies]
-irt = ["torch"]
+irt = ["py-irt>=0.8.3"]  # brings PyTorch, Pyro and scikit-learn
 inspect = ["inspect-ai"]
 dev = ["pytest", "ruff", "mypy"]
 

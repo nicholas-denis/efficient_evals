@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS results (
     scope TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, repeat INTEGER NOT NULL,
     item_id TEXT NOT NULL, score REAL NOT NULL, source TEXT, log TEXT, created TEXT NOT NULL,
     PRIMARY KEY (scope, provider, model, repeat, item_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS system_meta (
+    provider TEXT NOT NULL, model TEXT NOT NULL, meta TEXT NOT NULL,
+    PRIMARY KEY (provider, model)) WITHOUT ROWID;
 """
 
 
@@ -142,6 +145,98 @@ class ResultCache:
             (scope, scope),
         )
         return [SystemKey(p, m) for p, m in rows]
+
+    def items(self, task: str, context: Mapping[str, Any] | None = None) -> list[str]:
+        """Every item id with a result for (task, context): block order first, then the rest."""
+        scope = self._scope(task, context)
+        seen: dict[str, None] = {}
+        for (block,) in self._db.execute(
+            "SELECT block FROM blocks WHERE scope = ? ORDER BY block", (scope,)
+        ):
+            seen.update(dict.fromkeys(self._block(block).col))
+        for (item,) in self._db.execute(
+            "SELECT DISTINCT item_id FROM results WHERE scope = ? ORDER BY item_id", (scope,)
+        ):
+            seen.setdefault(item, None)
+        return list(seen)
+
+    def read_scope(
+        self, task: str, context: Mapping[str, Any] | None = None, *, repeat: int = 0
+    ) -> tuple[list[SystemKey], list[str], npt.NDArray[Any], BoolArray | None]:
+        """All results of (task, context) at one repeat, as a dense matrix.
+
+        Returns systems, item ids, scores [system, item] and a mask of observed cells
+        (None when everything is observed). When the scope is one block, scores keep the
+        block's own dtype (uint8 for binary data), which matters for large tasks.
+        """
+        scope = self._scope(task, context)
+        blocks = [
+            b
+            for (b,) in self._db.execute(
+                "SELECT block FROM blocks WHERE scope = ? ORDER BY block", (scope,)
+            )
+        ]
+        if len(blocks) == 1 and not self._has_rows(scope, repeat):
+            found = self._db.execute(
+                "SELECT provider, model, row FROM block_rows "
+                "WHERE scope = ? AND repeat = ? ORDER BY row",
+                (scope, repeat),
+            ).fetchall()
+            b = self._block(blocks[0])
+            rows = np.array([r[2] for r in found], dtype=np.intp)
+            scores: npt.NDArray[Any] = np.asarray(b.scores[rows])
+            mask: BoolArray | None = None
+            if b.mask is not None:
+                mask = np.asarray(b.mask[rows], dtype=bool)
+                if bool(mask.all()):
+                    mask = None
+            return [SystemKey(p, m) for p, m, _ in found], list(b.col), scores, mask
+
+        systems = [
+            SystemKey(p, m)
+            for p, m in self._db.execute(
+                "SELECT provider, model FROM block_rows WHERE scope = ? AND repeat = ? "
+                "UNION SELECT provider, model FROM results WHERE scope = ? AND repeat = ? "
+                "ORDER BY 1, 2",
+                (scope, repeat, scope, repeat),
+            )
+        ]
+        item_ids = self.items(task, context)
+        dense = self.get_matrix(task, systems, item_ids, context, repeat=repeat)
+        observed = ~np.isnan(dense)
+        return (
+            systems,
+            item_ids,
+            np.nan_to_num(dense).astype(np.float32),
+            None if bool(observed.all()) else observed,
+        )
+
+    # ------------------------------------------------------------------ system metadata
+
+    def set_system_meta(self, meta: Mapping[SystemKey, Mapping[str, Any]]) -> None:
+        """Attach descriptive fields (date, family, ...) to systems; new fields are merged in.
+
+        Metadata describes a system for splits and reports. It is not part of any cache key.
+        """
+        current = self.system_meta(list(meta))
+        with self._db:
+            self._db.executemany(
+                "INSERT OR REPLACE INTO system_meta VALUES (?, ?, ?)",
+                [
+                    (s.provider, s.model, json.dumps({**current.get(s, {}), **dict(fields)}))
+                    for s, fields in meta.items()
+                ],
+            )
+
+    def system_meta(
+        self, systems: Sequence[SystemKey] | None = None
+    ) -> dict[SystemKey, dict[str, Any]]:
+        """Metadata of the given systems (all systems when None); absent systems are left out."""
+        rows = self._db.execute("SELECT provider, model, meta FROM system_meta").fetchall()
+        everything = {SystemKey(p, m): json.loads(meta) for p, m, meta in rows}
+        if systems is None:
+            return everything
+        return {s: everything[s] for s in systems if s in everything}
 
     def repeats(
         self, task: str, system: SystemKey, context: Mapping[str, Any] | None = None
