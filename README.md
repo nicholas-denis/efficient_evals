@@ -3,15 +3,16 @@
 Efficient benchmark evaluation through item subsetting and statistical inference.
 Requires Python 3.12 or newer; `.python-version` selects 3.12 for local development.
 
-**Status.** Working today: dataset download and conversion, the result cache, and the core
-interfaces for methods (item frame, score matrix, splits, selections, estimators). The
-[Wiki](#wiki) section explains them. The subsetting methods themselves and the Inspect
+**Status.** Working today: dataset download and conversion, the result cache, the core
+interfaces for methods (item frame, score matrix, splits, selections, estimators), simple
+random sampling with confidence intervals, and replay of a method on cached results. The
+[Wiki](#wiki) section explains them. The history-based subsetting methods and the Inspect
 integration are not implemented yet.
 
 ## Quickstart
 
-Four steps: set up the environment, download the datasets, build the result cache, look up
-a result. Run every command from the repository root.
+Five steps: set up the environment, download the datasets, build the result cache, look up
+a result, replay a method. Run every command from the repository root.
 
 ### 1. Set up the environment
 
@@ -113,6 +114,23 @@ print(cache.systems("mmlu_pro", context)[:3])            # which systems are cac
 hit = cache.get("mmlu_pro", system, ["id8603", "id1663"], context)
 print(hit.scores, hit.missing)                           # scores in request order; ids with no result
 ```
+
+### 5. Replay a method on the cached data
+
+```sh
+uv run --no-sync python scripts/replay.py configs/replay_example.yaml
+```
+
+The YAML config drives the whole run: the task (GSM8K), how systems are split, the budgets,
+the number of replications, and the methods to compare, including which confidence interval
+each one uses. Here the methods are four versions of simple random sampling that differ only
+in the interval.
+
+For each of 400 held-out systems the run pretends to evaluate it 1,000 times on random samples
+of 50, 200 and 500 items. Each system gets its own estimate and interval, which are compared
+with that system's score on the whole task. It takes under half a minute and calls no endpoint.
+[Replay](#replay-replay-summarise) explains the printed columns, and
+[Studies from a config](#studies-from-a-config-studyconfig-run_study) the config.
 
 ## Datasets
 
@@ -387,7 +405,8 @@ earlier selectors (`exclude`).
 clusters items on thousands of past systems. Selectors that learn from past systems declare
 `needs_history = True`, so a missing history fails early with a clear message.
 
-**How.** Two reference selectors exist today:
+**How.** `SRS` is described [below](#simple-random-sampling-srs-srsmean). Two reference
+selectors also exist:
 
 - `FixedIds(ids)` takes a given list, as take-all items.
 - `Custom(function)` wraps any function `(frame, n, history, rng, exclude)` that returns a
@@ -404,9 +423,13 @@ every system evaluated on that selection. Estimating is cheap and happens once p
 
 **Why `supports`.** Each estimator also has `supports(selection)`, which returns `False` for a
 selection it isn't valid for. A method with such a pair refuses to build, instead of
-returning a wrong number. `Mean`, the only estimator today, takes the plain average and
+returning a wrong number. `Mean`, the simplest estimator, takes the plain average and
 supports single-part selections only: averaging 80 anchors with 20 random items would weight
 the two groups wrongly.
+
+**One system at a time.** `estimate(y)` takes one system's scores and returns that system's
+`Result`. `estimate_many(Y)` takes the scores of several systems on the same items and returns
+one estimate and one interval per system; it exists for speed and pools nothing.
 
 **The result.** A `Result` holds the estimate, `n`, `N`, the method name, and optionally an
 interval with its level and standard error. `interval_kind` says what the interval rests on:
@@ -434,14 +457,125 @@ With several selectors, each draws from what the earlier ones left, and `plan` t
 per selector, for example `method.plan(frame, [None, 20], ...)` for a fixed list followed by
 20 further items.
 
+### Simple random sampling: `SRS`, `SRSMean`
+
+**What.** `SRS` draws n items at random without replacement, so every item has inclusion
+probability n/N. `SRSMean` estimates one system's score on the whole task by the mean of its
+scores on the sampled items, and attaches a confidence interval of kind `design`.
+
+```text
+estimate = mean of the system's n sampled scores
+variance = (1 − n / N) × s² / n          s²: variance of those n scores (divisor n − 1)
+```
+
+N and n count items. The factor (1 − n/N) is the finite-population correction.
+
+Each system is estimated on its own. When several systems are evaluated on the same sample,
+each one gets its own estimate and its own interval, from its own scores. Nothing is averaged
+across systems.
+
+**Why.** It is the reference every other method is compared with, and the one method whose
+interval needs no assumptions about the system: it is valid for a system unlike everything in
+the history. It needs no history at all.
+
+**How.** `Method("srs", (SRS(),), SRSMean(interval="t"))` in code, or
+`estimator: {kind: srs_mean, interval: t}` in a config. Four intervals are offered:
+
+| `interval` | Item scores | What it is |
+|---|---|---|
+| `"t"` (default) | any in [0, 1] | Estimate ± t quantile × standard error: the usual central-limit interval, with the t quantile (n − 1 degrees of freedom) in place of the normal one |
+| `"z"` | any in [0, 1] | Estimate ± normal quantile × standard error. The same interval, 2.5% narrower at n = 50 and 0.6% at n = 200 |
+| `"exact"` | binary | Inverts the hypergeometric distribution of the number of right answers in the sample. Covers at least the stated level for every system; slightly wide |
+| `"wilson"` | binary | Wilson score interval. Close to the stated level on average, narrower than `exact`, no guarantee per system |
+
+**Why offer more than the normal interval.** All four are intervals for the same quantity: the
+system's mean score, a number between 0 and 1 whatever the item scores are. They differ in how
+they approximate the sampling distribution of the sample mean. `t` and `z` rely on the central
+limit theorem, which works well unless the sample holds very few right answers or very few
+wrong ones. When item scores are binary, the exact distribution is known, so `exact` needs no
+approximation.
+
+On most cached tasks the choice barely matters. It matters where systems score near 0 or 1: on
+GSM8K and MATH level 5, `t` at n = 50 covers 86% and 75% of the time instead of
+95%, while `exact` stays above 95%. A sample with no right answers has a standard error of
+zero, so `t` and `z` return a zero-width interval there. See
+[docs/srs_results.md](docs/srs_results.md).
+
+`fpc=True` (the default) applies the finite-population correction. It is right when the target
+is the score on these N items, which is the case in replay and whenever a benchmark is treated
+as a fixed set of questions. Turn it off to treat the items as a sample of a larger population
+of questions.
+
+**With take-all items.** `SRSMean` also accepts a selection of c take-all items followed by a
+simple random sample of n of the other N − c items. The take-all scores are known, so they
+enter as they are, and only the sampled part is uncertain:
+
+```text
+estimate = ( sum of the c take-all scores + (N − c) × sample mean ) / N
+variance = ((N − c) / N)² × (1 − n / (N − c)) × s² / n
+```
+
+With c = 0 this is the ordinary case above. Again every count is a count of items, and the
+formula is applied to one system at a time. This is the baseline for giving the history-based
+methods an interval: it is valid, but it doesn't yet use predictions to make the interval
+narrower.
+
+### Replay: `replay`, `summarise`
+
+**What.** `replay(method, targets, budgets, history=..., replications=1000)` pretends to
+evaluate every target system many times. For each budget and replication it lets the method
+choose items, looks up the targets' scores on them, and records the error of each estimate and
+whether its interval contained the truth. `summarise` turns that into one row per budget.
+
+Each target system is still estimated on its own, against its own true score. The summary is
+the only place where systems are pooled, and what it pools is the errors: it describes how
+well the method did across systems, not the score of any system.
+
+**Why.** A method's accuracy can only be judged over many repetitions, and on systems whose
+full results are known. Replay costs nothing, because every score is looked up.
+
+**How.**
+
+```python
+import numpy as np
+from efficient_evals import Method
+from efficient_evals.data import simulate_irt
+from efficient_evals.estimate import SRSMean
+from efficient_evals.evaluate import format_summary, replay, summarise
+from efficient_evals.select import SRS
+
+scores = simulate_irt(200, 2000, seed=0).matrix          # or load_scores(cache, task, context)
+method = Method("srs-exact", (SRS(),), SRSMean(interval="exact"))
+result = replay(method, scores, budgets=[50, 200], replications=300, seed=0)
+print(format_summary(summarise(result)))
+```
+
+| Column | Meaning |
+|---|---|
+| `bias`, `bias_se` | Mean error, and its Monte Carlo standard error |
+| `mae`, `rmse` | Mean absolute error and root mean squared error |
+| `srs_rmse` | The RMSE that the mean of a simple random sample of the same size has in theory |
+| `efficiency` | (`srs_rmse` / `rmse`)². Above 1 means the method beats simple random sampling at that budget |
+| `coverage`, `coverage_se` | Share of intervals containing the truth |
+| `coverage_p05` | 5th percentile over targets of each target's own coverage; it shows whether a few systems are badly served |
+| `width` | Mean interval width |
+
+A Monte Carlo standard error says how much a number would move if the replications were redone
+with another seed, for the same target systems. It doesn't describe how the number would
+change for other systems.
+
+Each (budget, replication) has its own random stream derived from the seed, so a cell doesn't
+change when other budgets or more replications are requested. `scripts/replay.py` runs this on
+any cached task.
+
 ### End to end
 
 ```python
 import numpy as np
 from efficient_evals import Method
 from efficient_evals.data import ResultCache, load_scores, split_systems
-from efficient_evals.estimate import Mean
-from efficient_evals.select import FixedIds
+from efficient_evals.estimate import SRSMean
+from efficient_evals.select import SRS
 
 cache = ResultCache("data/cache")
 task = "mmlu_pro"
@@ -449,19 +583,18 @@ context = {"harness": "open-llm-leaderboard-v2", "score": "correctness"}
 
 scores = load_scores(cache, task, context)             # 4,445 systems x 12,032 items
 split = split_systems(scores.systems, targets=0.3, seed=0)
-history = scores.subset(systems=split.history)         # what a method may learn from
+history = scores.subset(systems=split.history)         # what a method may learn from; SRS ignores it
 
-rng = np.random.default_rng(0)
-ids = [scores.frame.item_ids[j] for j in rng.choice(scores.frame.N, 200, replace=False)]
-method = Method("fixed-200", (FixedIds(ids),), Mean())
-plan = method.plan(scores.frame, history=history, rng=rng)
+method = Method("srs", (SRS(),), SRSMean(interval="exact"))
+plan = method.plan(scores.frame, 200, history=history, rng=np.random.default_rng(0))
 
 target = split.targets[0]                              # a system we pretend is new
 y = cache.get_or_run(task, target, plan.item_ids, None, context).scores
 result = plan.estimate(y)
 
 truth = scores.truth()[scores.rows([target])[0]]
-print(f"estimate {result.estimate:.3f}, truth {truth:.3f}, interval: {result.interval_kind}")
+low, high = result.interval
+print(f"estimate {result.estimate:.3f} [{low:.3f}, {high:.3f}] ({result.interval_kind}); truth {truth:.3f}")
 ```
 
 On a live system the only change is the fourth argument of `get_or_run`: a function that runs
@@ -482,6 +615,47 @@ estimator: {kind: mean}
 reproducible and keeps the method list out of the code. New kinds are registered with
 `registry.register_selector` and `registry.register_estimator`.
 
+### Studies from a config: `StudyConfig`, `run_study`
+
+**What.** One YAML file describes a whole replay study. `load_study(path)` validates it and
+`run_study(config)` runs it; `scripts/replay.py` does both.
+
+```yaml
+cache_dir: data/cache
+tasks:
+  - {task: gsm8k, context: {harness: open-llm-leaderboard-v1}}
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 400}
+budgets: [50, 200, 500]
+replications: 1000
+level: 0.95
+seed: 0
+methods:
+  - name: srs-t
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: srs-exact
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: exact}
+output: reports/replay_example.csv
+```
+
+| Key | Meaning |
+|---|---|
+| `tasks` | Cached tasks. `context` may be partial, as long as it picks out one cached version |
+| `split` | `kind` (`random`, `chronological`, `top_score`), `targets` (a share or a count), `seed`, `max_targets` |
+| `budgets` | Numbers of items to evaluate per system |
+| `replications`, `level`, `seed` | Repetitions per budget, confidence level, random seed |
+| `methods` | Each as in [Methods from a config](#methods-from-a-config-build_method). The interval is an option of the estimator |
+| `output` | Optional CSV with one row per task, method and budget |
+
+**Why.** Every choice that affects a number is in one file, so a config plus the cache
+reproduces a result exactly, and changing the interval or the budgets is a one-line edit. A
+misspelt key or an unknown interval is rejected before anything runs.
+
+A method that can't handle a task (the `exact` interval on graded scores) and a budget larger
+than a task are left out, with the reason reported. Live runs through Inspect will be driven by
+the same kind of file.
+
 ### Simulated data: `simulate_irt`
 
 **What.** `simulate_irt(n_systems, n_items, dims=1, seed=0, clusters=0)` generates binary
@@ -497,10 +671,9 @@ also run on it, so they need no downloaded data.
 
 | Piece | Status |
 |---|---|
-| Simple random sampling with confidence intervals | next |
-| BestRand, anchor points, tinyBenchmarks-style selection | after that |
+| BestRand, anchor points, tinyBenchmarks-style selection | next |
 | IRT fitting (through `py-irt`, the `irt` extra) | with the tinyBenchmarks-style method |
-| Replay harness, metrics and reports | alongside the methods |
+| Full study harness: config-driven runs, results tables, plots | alongside the methods |
 | Inspect adapter (the runner for live systems) | planned |
 | Estimator for mixed selections, giving intervals to the history-based methods | later, with prediction-powered inference |
 
@@ -511,17 +684,18 @@ To add a selector or an estimator of your own, see [docs/methods.md](docs/method
 ```text
 src/efficient_evals/
   data/       # result cache; item frame, score matrix, splits, simulated data
-  select/     # parts, selections, the selector interface; FixedIds and Custom
-  estimate/   # results, the estimator interface; Mean
+  select/     # parts, selections, the selector interface; SRS, FixedIds, Custom
+  estimate/   # results, the estimator interface; Mean, SRSMean, interval formulas
   method.py   # Method (selectors + estimator) and Plan
   registry.py # build a method from a config dict
   models/     # IRT fitting and ability estimation
-  evaluate/   # protocols, replay, metrics, reports, CLI
+  evaluate/   # replay and its summary; studies driven by a YAML config
   adapters/   # framework integrations; Inspect imports belong here
-configs/      # cache_imports.yaml: which datasets go into the cache, and under which key
-scripts/      # fetch_*.py, build_cache.py, summarize_v0.py, check_bestrand_vs_faq.py
+configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies
+reports/      # summary tables written by studies
+scripts/      # fetch_*.py, build_cache.py, replay.py, summarize_v0.py, check_bestrand_vs_faq.py
 tests/        # automated tests
-docs/         # methods.md: how to add a selector or an estimator
+docs/         # methods.md: how to add a selector or an estimator; srs_results.md
 data/         # local datasets and cache, excluded from git
 ```
 
@@ -537,7 +711,7 @@ uv run --no-sync pytest -m "not sim"
 ```
 
 Slow statistical tests use the `sim` marker and can be run with
-`uv run --no-sync pytest -m sim` once implemented.
+`uv run --no-sync pytest -m sim` (about 20 seconds today).
 
 With the environment activated, you can also run `ruff`, `mypy`, and `pytest`
 directly (no uv required). `uv run --no-sync` uses the installed environment

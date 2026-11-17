@@ -2,5 +2,6 @@
 
 from .base import Part, Selection, Selector
 from .fixed import Custom, FixedIds
+from .srs import SRS
 
-__all__ = ["Custom", "FixedIds", "Part", "Selection", "Selector"]
+__all__ = ["SRS", "Custom", "FixedIds", "Part", "Selection", "Selector"]

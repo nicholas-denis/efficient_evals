@@ -46,7 +46,8 @@ Rules:
 
 - For items the method always takes, return `Part.take_all(ids, design=..., pool_size=...)`.
 - For a random design, return `Part.probability(ids, pi, design=..., pool_size=...)` with the
-  true inclusion probabilities. For a simple random sample of n from a pool of M, that is n/M.
+  true inclusion probabilities. For a simple random sample of n items from a pool of P items,
+  that is n/P.
 - `pool_size` is the number of items the selector could draw from: `frame.N` minus the size of
   `exclude`, unless the selector restricts itself further.
 - Put anything needed to reproduce or explain the choice in `meta` (seed, configuration,

@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy.typing as npt
+
 from efficient_evals.data.frame import ItemFrame
 from efficient_evals.select.base import Selection
 
-from .base import FloatArray, Result, check_scores
+from .base import FloatArray, Result, Results, check_score_matrix, check_scores
 
 if TYPE_CHECKING:
     from efficient_evals.data.matrix import ScoreMatrix
@@ -18,15 +20,21 @@ if TYPE_CHECKING:
 class _FittedMean:
     selection: Selection
 
-    def estimate(self, y: FloatArray, *, level: float = 0.95, method: str = "") -> Result:
-        values = check_scores(y, self.selection)
-        return Result(
-            estimate=float(values.mean()),
+    def estimate_many(
+        self, scores: npt.ArrayLike, *, level: float = 0.95, method: str = ""
+    ) -> Results:
+        values = check_score_matrix(scores, self.selection)
+        return Results(
+            estimate=values.mean(axis=1),
             n=self.selection.n,
             N=self.selection.N,
             method=method or "mean",
             details={"design": self.selection.parts[0].design},
         )
+
+    def estimate(self, y: FloatArray, *, level: float = 0.95, method: str = "") -> Result:
+        values = check_scores(y, self.selection)
+        return self.estimate_many(values[None, :], level=level, method=method).result(0)
 
 
 @dataclass(frozen=True)

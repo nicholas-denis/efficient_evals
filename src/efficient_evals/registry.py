@@ -15,9 +15,11 @@ from typing import Any
 
 from efficient_evals.estimate.base import Estimator
 from efficient_evals.estimate.mean import Mean
+from efficient_evals.estimate.srs import SRSMean
 from efficient_evals.method import Method
 from efficient_evals.select.base import Selector
 from efficient_evals.select.fixed import Custom, FixedIds
+from efficient_evals.select.srs import SRS
 
 SELECTORS: dict[str, Callable[..., Selector]] = {}
 ESTIMATORS: dict[str, Callable[..., Estimator]] = {}
@@ -63,4 +65,6 @@ def build_method(config: Mapping[str, Any]) -> Method:
 
 register_selector("ids", FixedIds)
 register_selector("custom", _custom)
+register_selector("srs", SRS)
 register_estimator("mean", Mean)
+register_estimator("srs_mean", SRSMean)
