@@ -1,0 +1,84 @@
+# Which downloaded datasets go into the result cache, and under which key.
+#
+# A cached result is identified by: task, item id, provider, model, context, repeat.
+# `context` is the open dict: everything else that changes the result. Two results match only if
+# their contexts are identical, so list here what was measured and how. Where a result came from
+# (BestRand-Data, the FAQ data, a HELM release) is recorded beside it and is not part of the key.
+#
+# Several `sources` under one entry are merged: a system whose sources agree is stored once;
+# a system whose sources differ is stored as repeat 0, 1, ... in the order the sources are listed.
+#
+# IFEval from the Open LLM Leaderboard is left out: the two sources record different scores for it.
+
+cache_dir: cache   # under the data directory
+
+imports:
+  # ---- Open LLM Leaderboard v2 (FAQ data + BestRand-Data, merged) ----
+  - task: mmlu_pro
+    context: &llb2 {harness: open-llm-leaderboard-v2, score: correctness}
+    kind: leaderboard
+    sources: [v0/faq/mmlu-pro, v0/bestrand/mmlu-pro]
+  - task: bbh
+    context: *llb2
+    kind: leaderboard
+    sources: [v0/faq/bbh, v0/bestrand/bbh]
+  - task: gpqa
+    context: *llb2
+    kind: leaderboard
+    sources: [v0/faq/gpqa, v0/bestrand/gpqa]
+  - task: math_level5
+    context: *llb2
+    kind: leaderboard
+    sources: [v0/faq/math, v0/bestrand/math]
+  - task: musr
+    context: *llb2
+    kind: leaderboard
+    sources: [v0/faq/musr, v0/bestrand/musr]
+
+  # ---- Open LLM Leaderboard v1 (BestRand-Data only) ----
+  - task: arc_challenge
+    context: &llb1 {harness: open-llm-leaderboard-v1, score: correctness}
+    kind: leaderboard
+    sources: [v0/bestrand/arc-challenge]
+  - task: gsm8k
+    context: *llb1
+    kind: leaderboard
+    sources: [v0/bestrand/gsm8k]
+  - task: hellaswag
+    context: *llb1
+    kind: leaderboard
+    sources: [v0/bestrand/hellaswag]
+  - task: mmlu
+    context: *llb1
+    kind: leaderboard
+    sources: [v0/bestrand/mmlu]
+  - task: truthfulqa
+    context: {harness: open-llm-leaderboard-v1, score: mc_score}
+    kind: leaderboard
+    sources: [v0/bestrand/truthfulqa]
+  - task: winogrande
+    context: *llb1
+    kind: leaderboard
+    sources: [v0/bestrand/winogrande]
+
+  # ---- HELM Capabilities v1.15.0 (frontier models) ----
+  - task: mmlu_pro
+    context: {harness: helm-capabilities, score: chain_of_thought_correctness, prompting: "subset=all,use_chain_of_thought=true,use_few_shot=false"}
+    kind: helm
+    sources: [v0/helm_capabilities/mmlu_pro]
+  - task: gpqa
+    context: {harness: helm-capabilities, score: chain_of_thought_correctness, prompting: "subset=gpqa_main,use_chain_of_thought=true,use_few_shot=false"}
+    kind: helm
+    sources: [v0/helm_capabilities/gpqa]
+  - task: ifeval
+    context: {harness: helm-capabilities, score: ifeval_strict_accuracy}
+    kind: helm
+    sources: [v0/helm_capabilities/ifeval]
+  - task: omni_math
+    context: {harness: helm-capabilities, score: omni_math_accuracy, judge: as-published}
+    kind: helm
+    sources: [v0/helm_capabilities/omni_math]
+  - task: wildbench
+    context: {harness: helm-capabilities, score: wildbench_score_rescaled, judge: as-published, prompting: "subset=v2"}
+    kind: helm
+    sources: [v0/helm_capabilities/wildbench]
