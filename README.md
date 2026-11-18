@@ -82,3 +82,15 @@ Live embedding measurement:
 ```
 
 An optional `--llm-model` run is also supported. Fewer samples do not necessarily produce proportional compute savings: loading, corpus/training costs, batching, ranking, and caches can dominate.
+
+## Final research validation
+
+Use independent final-report seeds and the repository model/budget configuration:
+
+```bash
+.venv/bin/python scripts/final_research_validation.py --repetitions 1000 --output artifacts/final-research
+.venv/bin/python scripts/compute_error_comparison.py --repetitions 20 --output artifacts
+.venv/bin/python -m pytest -q
+```
+
+The independent seed base and model lists are in `config/research_models.json`. Live GPU runs remain optional and are skipped when CUDA is unavailable; `artifacts/final-research/RESEARCH_REPORT.md` separates completed offline results from pending live experiments.

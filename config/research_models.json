@@ -1,0 +1,18 @@
+{
+  "llms": [
+    {"name": "TinyLlama/TinyLlama-1.1B-Chat-v1.0", "family": "causal-lm", "max_new_tokens": 8, "torch_dtype": "auto", "enabled": true},
+    {"name": "Qwen/Qwen2.5-1.5B-Instruct", "family": "causal-lm", "max_new_tokens": 8, "torch_dtype": "auto", "enabled": true},
+    {"name": "microsoft/Phi-3.5-mini-instruct", "family": "causal-lm", "max_new_tokens": 8, "torch_dtype": "bfloat16", "enabled": false}
+  ],
+  "embedding_models": [
+    {"name": "sentence-transformers/all-MiniLM-L6-v2", "family": "sentence-transformer", "revision": null, "device": "cuda", "encode_kwargs": {"normalize_embeddings": true, "convert_to_numpy": true, "show_progress_bar": false}},
+    {"name": "sentence-transformers/all-mpnet-base-v2", "family": "sentence-transformer", "revision": null, "device": "cuda", "encode_kwargs": {"normalize_embeddings": true, "convert_to_numpy": true, "show_progress_bar": false}},
+    {"name": "BAAI/bge-small-en-v1.5", "family": "sentence-transformer", "revision": null, "device": "cuda", "encode_kwargs": {"normalize_embeddings": true, "convert_to_numpy": true, "show_progress_bar": false}}
+  ],
+  "sample_fractions": [0.01, 0.02, 0.05, 0.10, 0.20, 0.40, 1.0],
+  "repetitions": 1000,
+  "independent_seed_base": 314159265,
+  "confidence_level": 0.95,
+  "estimation_error_targets": {"accuracy_absolute": 0.02, "sts_absolute": 0.05, "retrieval_absolute": 0.03},
+  "benchmarks": ["MMLU-unequal-strata", "STS-cached-synthetic", "Retrieval-query-synthetic"]
+}
