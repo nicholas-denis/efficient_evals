@@ -4,6 +4,7 @@ from .anchors import AnchorPointsOriginal, AnchorPointsScoreVector
 from .base import Part, Selection, Selector
 from .bestrand import BestRand
 from .fixed import Custom, FixedIds
+from .irt_anchors import IRTAnchors
 from .srs import SRS
 
 __all__ = [
@@ -11,6 +12,7 @@ __all__ = [
     "AnchorPointsScoreVector",
     "SRS",
     "BestRand",
+    "IRTAnchors",
     "Custom",
     "FixedIds",
     "Part",

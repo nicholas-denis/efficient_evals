@@ -3,13 +3,15 @@
 Efficient benchmark evaluation through item subsetting and statistical inference.
 Requires Python 3.12 or newer; `.python-version` selects 3.12 for local development.
 
-**Status.** Working today: dataset download and conversion, the result cache, the core
-interfaces for methods (item frame, score matrix, splits, selections, estimators), simple
-random sampling with confidence intervals, BestRand, anchor points (two implementations), and
-replay of a method on cached results, with a first
-[report](reports/bestrand_coverage/index.html) built from saved replications. The
-[Wiki](#wiki) section explains them. The tinyBenchmarks-style method (IRT) and the Inspect
-integration are not implemented yet.
+**Status.** Working today: dataset download and conversion; the result cache; the core
+interfaces (item frame, score matrix, splits, selections, estimators, methods, suites of
+tasks); five ways of choosing items (simple random sampling, BestRand, two kinds of anchor
+points, IRT anchors); five estimators (plain mean, random-sample mean with four intervals,
+anchor-weighted mean, p-IRT, gp-IRT), each of which can be given a forced interval; and replay
+of any selector with any compatible estimator on cached results, driven by one YAML file. A
+first [report](reports/bestrand_coverage/index.html) is built from saved replications. The
+[Wiki](#wiki) explains each piece, and [docs/methods.md](docs/methods.md) explains how they fit
+together. The Inspect integration is not implemented yet.
 
 ## Quickstart
 
@@ -256,8 +258,9 @@ cache.scopes()                                            # every (task, context
 ## Wiki
 
 What the code is built from, why each piece exists, and how to use it. It covers what is
-implemented today. The subsetting methods themselves (random sampling, anchor points,
-tinyBenchmarks-style, BestRand) are the next step and will plug into these pieces.
+implemented today. The order is: the idea, the data, selection, estimation, how the two are
+paired, each selector and estimator in turn, suites of tasks, replay, and configs.
+[docs/methods.md](docs/methods.md) has the developer's view of the same pieces.
 
 ### The problem and the flow
 
@@ -274,9 +277,12 @@ Every method does this in the same four moves:
 4. estimate          Plan.estimate(y) ──► Result    estimate, interval, kind of interval
 ```
 
-Splitting a method into a selector and an estimator is the main design choice. It lets us
-combine them freely (the same anchors with three different estimators, as tinyBenchmarks does),
-and it lets an estimator check how the items were chosen before it claims anything.
+Splitting a method into a selector and an estimator is the main design choice. **Choosing a
+subset and estimating from it are separate steps**, combined by name in a config. The same
+subset can be given to several estimators (IRT anchors followed by a plain mean, a weighted
+mean, or an IRT prediction), the same estimator to several subsets, and an estimator checks how
+the items were chosen before it claims anything. See
+[Pairing selectors and estimators](#pairing-selectors-and-estimators).
 
 ### Vocabulary
 
@@ -287,10 +293,34 @@ and it lets an estimator check how the items were chosen before it claims anythi
 | Score | One number in [0, 1] per (system, item). Binary correctness is the common case |
 | Task and context | The benchmark, plus the settings that define a score (harness, score name, judge, ...) |
 | Frame | The full list of a task's items. Its size is N |
-| Target quantity | A system's mean score over the whole frame |
+| Target quantity | A system's mean score over the whole frame (a weighted mean, if the frame has [item weights](#item-weights-itemframeweights)) |
 | History systems | Systems with full results, which a method may learn from |
 | Target systems | Held-out systems we pretend are new. Their full results give the truth to compare with |
 | Take-all item | An item a method always includes, so its inclusion probability is 1 |
+| Suite | Several tasks scored on the same systems. Some methods learn across the tasks of a suite; results stay per task |
+
+### Using a method, and evaluating one
+
+These are two different activities, and the code keeps them apart.
+
+| | Using a method (production) | Evaluating a method (replay) |
+|---|---|---|
+| Systems | One new system | Systems whose full results we already have, pretending they are new |
+| Tasks | The benchmarks named in the config: one, or a list | The cached tasks named in the config |
+| Ground truth | None | Each target system's full-task score |
+| Output | For each benchmark: an estimate and, where the method has one, an interval | For each task, method and budget: bias, error, coverage, width |
+| Code | `Method.plan` and `Plan.estimate`, or `plan_suite` and `SuitePlan.estimate` | `replay`, `replay_suite`, `run_study` |
+
+Three rules follow.
+
+- **Every estimate is for one system on one benchmark.** A list of benchmarks gives a list of
+  estimates. Nothing is averaged over benchmarks, in production or in replay.
+- **Replay pools only within a task.** A summary row pools a task's target systems and
+  replications. Any figure over several tasks (a median over tasks in a results note) is
+  computed from the per-task rows and labelled as such; the per-task rows are always kept.
+- **Errors inside a fit are not evaluations.** The IRT fit measures how well it predicts
+  held-out *history* systems, to choose its dimension and to set gp-IRT's blend. That uses
+  history only, needs no truth for the new system, and happens in production too.
 
 ### Result cache: `ResultCache`
 
@@ -309,16 +339,71 @@ only".
 ### Item frame: `ItemFrame`
 
 **What.** The item ids of one task, in a fixed order. `frame.N` is the number of items,
-`frame.positions(ids)` gives their positions, and `frame.frame_hash` identifies the exact list.
+`frame.positions(ids)` gives their positions, `frame.sub(ids)` a frame of some of them, and
+`frame.frame_hash` identifies the exact list. A frame may also carry
+[item weights](#item-weights-itemframeweights); by default it has none.
 
 **Why.** A statement about "the whole benchmark" needs a fixed definition of the whole. A
 selection is always made from a frame, and an estimate is always about a frame.
 
+### Item weights: `ItemFrame.weights`
+
+**What.** By default a system's score on a task is the plain mean over its items. A frame can
+carry one weight per item, and the score is then the weighted mean Σ wᵢyᵢ / Σ wᵢ. Weights are
+rescaled to average 1.
+
+**Why.** Some benchmarks are reported that way. MMLU is often given as the mean over its 57
+subjects of the subject's accuracy, so an item of a small subject counts for more than an item
+of a large one. tinyBenchmarks calls these balance weights. Weights change *what is estimated*,
+which is why they sit on the frame and not on a method.
+
+**How.** In a study config, on the task:
+
+```yaml
+tasks:
+  - task: mmlu
+    context: {harness: open-llm-leaderboard-v1}
+    item_weights: {kind: balance, groups: id_prefix}
+```
+
+| Entry | Weights |
+|---|---|
+| `{kind: balance, groups: id_prefix}` | Every sub-task counts equally. The sub-task is the item id up to the last `/` (`abstract_algebra/12` → `abstract_algebra`); `separator` changes the `/` |
+| `{kind: balance, groups: groups.csv}` | The same, with sub-tasks read from a CSV with columns `item_id`, `group` |
+| `{kind: file, path: weights.csv}` | Any weights, from a CSV with columns `item_id`, `weight` |
+
+In code: `load_scores(cache, task, context, item_weights={...})`, or
+`ItemFrame.of(item_ids, weights)`. `ScoreMatrix.truth()` then returns the weighted score, so
+replay compares estimates with the right truth. In the cache, MMLU, BBH, MATH, MuSR and GPQA
+(leaderboard v2) have item ids with a sub-task prefix.
+
+**Methods opt in.** A weighted score is a different target, so a method must say that it
+estimates it. `Method.plan` refuses a frame with weights unless every selector and the estimator
+declare `handles_item_weights = True`; a study lists the method as skipped, with the reason.
+
+| Piece | With item weights |
+|---|---|
+| `SRS`, `FixedIds`, `Custom` selectors | Supported: the choice of items does not depend on the weights |
+| `SRSMean` with `t` or `z` | Supported: the same formulas on wᵢyᵢ. Unbiased |
+| `SRSMean` with `exact` or `wilson` | Refused: a weighted score is not binary |
+| `Mean`, `WeightedMean`, `PIRT`, `GPIRT`; `BestRand` and the anchor-point selectors | Not yet; refused |
+
+**A caution.** With balance weights, a simple random sample is unbiased but a poor design. On
+simulated data with sub-tasks of 200, 80 and 20 items, the error at n = 100 was 1.5 times the
+unweighted one, and the 95% t interval covered 91.3% (87.6% at n = 50, 93.4% at n = 200),
+because the few sampled items of the small sub-task carry weight 5 each. Sampling each sub-task
+separately (stratified sampling) is the natural design for such a target, and is what the
+tinyBenchmarks random baseline does. It is not implemented yet.
+
 ### Score matrix: `ScoreMatrix` and `load_scores`
 
 **What.** Scores `[system, item]` for many systems over one frame. `truth()` gives each
-system's mean over all items, `values(item_ids, systems)` gives the scores of chosen items,
-and `subset(systems=..., item_ids=...)` gives a smaller matrix.
+system's score on the whole frame (the mean over items, or the weighted mean if the frame has
+weights), `values(item_ids, systems)` gives the scores of chosen items, and
+`subset(systems=..., item_ids=...)` gives a smaller matrix. `complete` says whether every
+system has a score on every item; if not, `mask` marks the observed cells.
+`cached(key, compute)` stores anything computed from the matrix alone (a fitted model, a
+choice of probes), so that it is computed once however often it is asked for.
 
 **Why.** History-based methods learn from the full results of past systems, and tests need
 the truth for target systems. Both are a matrix.
@@ -361,11 +446,11 @@ a date are listed in `dropped`.
 | Field | Meaning |
 |---|---|
 | `item_ids` | The chosen items |
-| `kind` | `take_all` (always included) or `probability` (drawn at random) |
+| `kind` | `take_all` (always included, or chosen in a way whose probabilities are not known) or `probability` (drawn at random with known probabilities) |
 | `pi` | Each item's inclusion probability: 1 for take-all items, the sampling probability otherwise |
-| `design` | A name for how it was chosen: `ids`, `srs`, `anchors`, ... |
+| `design` | A name for how it was chosen: `ids`, `srs`, `bestrand`, `anchor_points_irt`, ... |
 | `pool_size` | How many items it was drawn from: the frame, or what earlier parts left |
-| `meta` | Anything else worth recording: seed, configuration, weights |
+| `meta` | Anything an estimator may need or a reader may want: weights, a fitted model, diagnostics. It is the only channel from a selector to an estimator |
 
 A `Selection` is one or more parts, in order, plus N.
 
@@ -407,12 +492,20 @@ earlier selectors (`exclude`).
 clusters items on thousands of past systems. Selectors that learn from past systems declare
 `needs_history = True`, so a missing history fails early with a clear message.
 
-**How.** `SRS` and `BestRand` are described below ([SRS](#simple-random-sampling-srs-srsmean),
-[BestRand](#bestrand-bestrand)). Two reference selectors also exist:
+**The selectors.** Each is described in its own section below.
 
-- `FixedIds(ids)` takes a given list, as take-all items.
-- `Custom(function)` wraps any function `(frame, n, history, rng, exclude)` that returns a
-  list of ids or a `Part`.
+| Selector | Config kind | Chooses | Learns from history |
+|---|---|---|---|
+| `SRS` | `srs` | n items at random | no |
+| `BestRand` | `bestrand` | the best of 128 random subsets, judged on a few past systems | yes |
+| `AnchorPointsOriginal` | `anchor_points_original` | medoids of items clustered by correlation | yes |
+| `AnchorPointsScoreVector` | `anchor_points_score_vector` | items nearest k-means centres of raw score vectors | yes |
+| `IRTAnchors` | `anchor_points_irt` | items nearest k-means centres of IRT item parameters | yes |
+| `FixedIds` | `ids` | a given list | no |
+| `Custom` | `custom` | whatever a function you supply returns | optional |
+
+A selector only chooses. It never computes an estimate, and it gives the same items whatever
+estimator follows.
 
 ### Estimators and results: `Estimator`, `Mean`, `Result`
 
@@ -425,9 +518,22 @@ every system evaluated on that selection. Estimating is cheap and happens once p
 
 **Why `supports`.** Each estimator also has `supports(selection)`, which returns `False` for a
 selection it isn't valid for. A method with such a pair refuses to build, instead of
-returning a wrong number. `Mean`, the simplest estimator, takes the plain average and
-supports single-part selections only: averaging 80 anchors with 20 random items would weight
-the two groups wrongly.
+returning a wrong number.
+
+**The estimators.** They differ in what they use beyond the scores of the chosen items.
+
+| Estimator | Config kind | Estimate | Uses beyond the scores |
+|---|---|---|---|
+| `Mean` | `mean` | plain mean of the chosen items' scores | nothing |
+| `SRSMean` | `srs_mean` | the same mean, with a confidence interval | that the items are a simple random sample |
+| `WeightedMean` | `weighted_mean` | weighted mean | the weights an anchor selector recorded |
+| `PIRT` | `p_irt` | observed scores plus predictions for the items not run | an IRT model |
+| `GPIRT` | `gp_irt` | a blend of the (weighted) mean and p-IRT | an IRT model |
+
+Every one except `Mean` takes `assume_srs: true`, which attaches the interval a simple random
+sample would get, labelled `assumed` (see the table below). `Mean`, the simplest, supports
+single-part selections only: averaging 80 anchors with 20 random items would weight the two
+groups wrongly.
 
 **One system at a time.** `estimate(y)` takes one system's scores and returns that system's
 `Result`. `estimate_many(Y)` takes the scores of several systems on the same items and returns
@@ -459,6 +565,38 @@ plan can serve many systems.
 With several selectors, each draws from what the earlier ones left, and `plan` takes one size
 per selector, for example `method.plan(frame, [None, 20], ...)` for a fixed list followed by
 20 further items.
+
+### Pairing selectors and estimators
+
+Selection and estimation are independent. A method is one selector (or several) and one
+estimator, and any pair is allowed that the estimator can justify. A test builds every pair
+below and checks it.
+
+| Selector ↓ / Estimator → | `mean` | `srs_mean` | `srs_mean` + `assume_srs` | `weighted_mean` | `p_irt` | `gp_irt` |
+|---|---|---|---|---|---|---|
+| `srs` | yes | yes, a `design` interval | yes | no: no weights | yes | yes |
+| `bestrand` | yes | no: not a simple random sample | yes | no: no weights | yes | yes |
+| `anchor_points_original` | yes | no | yes | yes | yes | yes |
+| `anchor_points_score_vector` | yes | no | yes | yes | yes | yes |
+| `anchor_points_irt` | yes | no | yes | yes | yes | yes |
+| `ids` | yes | no | yes | no: no weights | yes | yes |
+
+"no" means the method refuses to build. Three things the table says:
+
+- **A subset can be used with no weights and no predictions.** Any selector followed by `mean`
+  gives the plain mean of the chosen items' scores as a point estimate. With `srs_mean` and
+  `assume_srs: true` it gives the same number plus a forced interval.
+- **Weights come from anchor selectors only**, so `weighted_mean` follows only those.
+- **The IRT estimators follow any selector.** They predict the items that were not chosen,
+  however the others were chosen.
+
+```yaml
+# IRT anchors chosen as in tinyBenchmarks, then only the mean of their scores
+- name: tiny-mean
+  selectors: [{kind: anchor_points_irt, trials: 5, irt: {cache_dir: data/irt}}]
+  estimator: {kind: mean}                                        # point estimate
+# estimator: {kind: srs_mean, interval: t, assume_srs: true}     # the same, with a forced interval
+```
 
 ### Simple random sampling: `SRS`, `SRSMean`
 
@@ -597,7 +735,13 @@ systems. Each anchor carries a weight, its cluster's share of the task. A new sy
 estimated by the weighted mean of its scores on the anchors (`WeightedMean`): the score it would
 get if every item scored like its anchor.
 
-There are two implementations, chosen by name in the config.
+Selecting the anchors and estimating from them are separate: `WeightedMean` is the estimator
+the papers pair with anchors, but the plain mean of the anchors (`mean`), a forced interval
+(`assume_srs`), or an IRT estimator can follow the same anchors (see
+[Pairing selectors and estimators](#pairing-selectors-and-estimators)).
+
+There are two implementations of the selection, chosen by name in the config. A third, which
+clusters on IRT parameters, is described under [IRT anchors](#irt-anchors-irtanchors).
 
 | | `anchor_points_original` | `anchor_points_score_vector` |
 |---|---|---|
@@ -675,6 +819,175 @@ better than simple random sampling at n = 25, and the score-vector version at ev
 needs to be or, where the method is biased, covers as little as 53%. See
 [docs/anchor_points_results.md](docs/anchor_points_results.md).
 
+### tinyBenchmarks, in three separate parts
+
+tinyBenchmarks (Maia Polo et al., ICML 2024) is not one thing in this code. It is three, and
+each can be used without the others.
+
+| Part | What it is | Section |
+|---|---|---|
+| An IRT model of the items | fitted once from past systems | [IRT model](#irt-model-irtsettings-fit_irt-irt_for) |
+| A way to choose items | k-means on the model's item parameters: a **selector** | [IRT anchors](#irt-anchors-irtanchors) |
+| Two ways to estimate | predictions from the model: **estimators** | [IRT estimators](#irt-estimators-pirt-gpirt) |
+
+The names used in the paper map to configs like this:
+
+| In the paper | Selector | Estimator |
+|---|---|---|
+| IRT (anchor-weighted) | `anchor_points_irt` | `weighted_mean` |
+| p-IRT | `anchor_points_irt` | `p_irt` |
+| gp-IRT (the recommended one) | `anchor_points_irt` | `gp_irt` |
+| random, with p-IRT or gp-IRT | `srs` | `p_irt` or `gp_irt` |
+| not in the paper: the anchors alone | `anchor_points_irt` | `mean`, or `srs_mean` with `assume_srs` |
+
+### IRT model: `IRTSettings`, `fit_irt`, `irt_for`
+
+**What.** A multidimensional two-parameter logistic model of right and wrong answers:
+
+```text
+P(system answers item i correctly) = sigmoid( Σ_d ( a_id × θ_d − b_i ) )
+
+a_i   discriminations of item i, one per dimension      b_i   difficulty of item i
+θ     ability of the system, one value per dimension
+```
+
+`fit_irt(history, settings)` fits it to the full results of past systems, following the
+authors' recipe:
+
+1. draw `systems` history systems (default 300);
+2. turn graded scores into right/wrong with a threshold chosen so that the share right matches
+   the mean score;
+3. hold out every fifth of those systems, fit on the rest for each candidate number of
+   dimensions (2, 5, 10, 15), and measure how well each fit predicts the held-out systems;
+4. keep the smallest dimension within 0.0025 of the best, and fit the final model on all.
+
+`irt_for(history, settings)` is what selectors and estimators call: it fits once per history
+and settings, keeps the model in memory, and stores it under `cache_dir` so that later runs
+reuse it. A selector and an estimator given the same `irt:` settings share one fit.
+
+**Why.** A fitted item is summarised by a few numbers, which makes items comparable (for
+choosing a spread of them) and predictable (for estimating the score on items not run).
+
+**How.** Settings, as written under `irt:` in a config:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `dims` | `null` | number of ability dimensions; `null` chooses among `candidates` by validation |
+| `candidates` | `[2, 5, 10, 15]` | dimensions tried when `dims` is `null` |
+| `systems` | `300` | how many history systems to fit on, drawn at random; `null` uses all |
+| `epochs`, `lr` | `2000`, `0.1` | py-irt optimisation settings |
+| `seed` | `42` | seed of the fit and of the draw of systems |
+| `cache_dir` | none | folder where fitted models are kept |
+| `scope` | `task` | `task`: a model per task. `suite`: one model over all tasks of a [suite](#suites-suite-suiteplan-plan_suite-replay_suite) |
+
+**How faithful it is.** Written from the authors' experiment code
+(github.com/felipemaiapolo/efficbench).
+[docs/tinybenchmarks_design.md](docs/tinybenchmarks_design.md) lists every difference.
+
+- **The model is the authors', not py-irt's stock one.** tinyBenchmarks ran on the authors' fork
+  of py-irt. py-irt 0.8's own `multidim_2pl` differs: it forces discriminations to be positive
+  and gives each item a difficulty per dimension. We use py-irt's trainer, optimiser and
+  settings, with the fork's model supplied as a py-irt model class (`models/_pyro_2pl.py`).
+- **Two computations of the same fit, chosen from the data.** When every system has a score
+  on every item, the model computes the likelihood from one matrix product, about 8 times
+  faster. Otherwise it looks parameters up per observation, as the authors' code does. Tests
+  check that the two give the same logits and the same fit.
+- **Incomplete history is allowed.** Where some systems lack scores on some items, the fit, the
+  choice of dimension and the gp-IRT constants use the observed cells only. Every item and
+  every system needs at least one observed score. (BestRand and the score-based anchor points
+  still need complete history.)
+- **No balance weights.** The authors weight items so that each sub-task (an MMLU subject)
+  counts equally. Here the target is the mean over items. A task can be given
+  [item weights](#item-weights-itemframeweights), but the IRT pieces do not support them yet.
+
+**Cost.** One fit of 2,000 epochs on 300 systems takes about 1 minute for 1,300 items and 6
+minutes for 14,000 on a CPU; choosing the dimension needs five fits.
+
+### IRT anchors: `IRTAnchors`
+
+**What.** A selector, config kind `anchor_points_irt`. It represents each item by its fitted
+parameters (a_i, b_i), runs k-means on those vectors (best of `trials` runs, 5 by default), and
+takes the item nearest each centre. This is the selection step of tinyBenchmarks.
+
+**What it returns.** The chosen items, and two things an estimator may use or ignore: each
+anchor's weight (its cluster's share of the task) and the fitted model.
+
+**Why.** Clustering on a handful of parameters per item is cheaper and less noisy than
+clustering on hundreds of raw scores per item.
+
+**How.** The selector fixes which items are run. What is computed from their scores is the
+estimator's business:
+
+```yaml
+selectors: [{kind: anchor_points_irt, trials: 5, irt: {cache_dir: data/irt}}]
+```
+
+| Estimator after it | The estimate is | Uses the model at estimation |
+|---|---|---|
+| `{kind: mean}` | the plain mean of the anchors' scores | no |
+| `{kind: srs_mean, assume_srs: true}` | the same, with a forced interval | no |
+| `{kind: weighted_mean}` | the anchors' scores weighted by cluster shares | no |
+| `{kind: p_irt}` or `{kind: gp_irt}` | scores plus predictions for the other items | yes |
+
+### IRT estimators: `PIRT`, `GPIRT`
+
+**What.** Two estimators that use the IRT model to predict a system's scores on the items it
+was not run on. Both first fit the system's ability θ to its answers on the chosen items, by
+maximum likelihood.
+
+| Estimator | Kind | Estimate |
+|---|---|---|
+| p-IRT | `p_irt` | (n/N) × mean of the n scores + (1 − n/N) × the model's mean predicted score on the other N − n items |
+| gp-IRT | `gp_irt` | λ × weighted mean of the n scores + (1 − λ) × p-IRT, with λ = b² / (v/(4n) + b²). b is the model's prediction error on held-out history systems and v the typical variance of a system's scores |
+
+**They follow any selector.** With `anchor_points_irt` they use the model the anchors came
+from. With any other selector (a random sample, BestRand, a fixed list) they fit the model from
+the history themselves, with their own `irt:` settings. For gp-IRT the "weighted mean" is the
+plain mean when the selection has no weights, and λ then uses v/n in place of v/(4n).
+
+**What kind of estimator this is.** Model-based prediction: observed scores plus predictions,
+with no correction term. It is accurate as far as the model is right, and biased where it is
+not. It is not prediction-powered inference, which corrects predictions with a probability
+sample; that comes with the next stage of this project.
+
+**Which answers θ is fitted to: `ability`.**
+
+| `ability` | θ is fitted to | Needs |
+|---|---|---|
+| `task` (default) | the system's n answers on this task | nothing more |
+| `suite` | its answers on the chosen items of every task of a suite | a model with `scope: suite`, and a suite plan |
+
+Together with the model's `scope`, this gives the three ways the authors use the model:
+
+| Mode | `scope` (model) | `ability` (estimator) | The authors use it for |
+|---|---|---|---|
+| Per task | `task` | `task` | MMLU alone, AlpacaEval |
+| Joint parameters, per-task ability | `suite` | `task` | one leaderboard task with the released package |
+| Joint | `suite` | `suite` | the Open LLM Leaderboard (6 tasks) and HELM Lite in the paper |
+
+```yaml
+- name: tiny-gp-irt-joint
+  selectors: [{kind: anchor_points_irt, irt: {scope: suite, cache_dir: data/irt}}]
+  estimator: {kind: gp_irt, ability: suite}
+```
+
+In a joint fit the threshold for graded scores, the validation error and the score variance
+are computed per task; the dimension is chosen on the validation error averaged over the tasks
+with equal weight. Anchors are clustered inside each task, n per task. With `ability: suite`
+one θ per system is fitted to all its answers, and the estimate is then formed task by task.
+The joint mode gives θ more answers (600 for 6 tasks of 100), at the price that the new system
+must be evaluated on every task of the suite and that one task's estimate depends on the others.
+
+**Intervals.** None by default. `assume_srs: true` attaches the forced interval described under
+anchor points, centred on the estimate and labelled `assumed`.
+
+**Cost.** Fitting one system's ability takes a few milliseconds.
+
+**On the cached data.** Studies are running; results will be in
+`docs/tinybenchmarks_results.md`. The configs are `configs/replay_tinybenchmarks_small_tasks.yaml`
+(per task, seven small tasks) and `configs/replay_tinybenchmarks_leaderboard_v1_suite.yaml`
+(the three modes on the six leaderboard tasks, at the paper's budgets).
+
 ### Replay: `replay`, `summarise`
 
 **What.** `replay(method, targets, budgets, history=..., replications=1000)` pretends to
@@ -729,6 +1042,53 @@ change for other systems.
 Each (budget, replication) has its own random stream derived from the seed, so a cell doesn't
 change when other budgets or more replications are requested. `scripts/replay.py` runs this on
 any cached task.
+
+### Suites: `Suite`, `SuitePlan`, `plan_suite`, `replay_suite`
+
+**What.** A `Suite` is several tasks scored on the same systems. Each task keeps its own frame
+and score matrix; the suite records only that their rows are the same systems in the same order.
+`Suite.of(name, {task: matrix})` restricts the matrices to the systems they share.
+
+| Piece | What it does |
+|---|---|
+| `Suite` | Holds the tasks' matrices; `suite[task]`, `suite.frames`, `suite.truth()` (per task), `suite.subset(systems)` |
+| `fit_irt_suite(suite, settings)` | One IRT model fitted to all tasks together; returns each task's part of it |
+| `plan_suite(method, frames, n, history=suite)` | An ordinary `Plan` per task, wrapped in a `SuitePlan` |
+| `SuitePlan.estimate(scores)` | `scores[task]` in, one `Result` per task out |
+| `replay_suite(method, targets, budgets, history=...)` | `replay` on every task at once; one `ReplayResult` per task |
+
+**Why.** Some methods learn from a system's answers on several tasks at once. tinyBenchmarks on
+a leaderboard fits one ability vector per system from its anchors on all six tasks. A suite
+makes that possible without changing anything else: selections, estimators and results keep
+their one-task shape, and a method that does not learn across tasks behaves in a suite exactly
+as it does task by task (`replay_suite` then returns what `replay` returns, number for number).
+
+**Results stay per task.** A suite never produces a pooled score. `SuitePlan.estimate` returns a
+dict of results keyed by task, and `replay_suite` measures each task against its own truth.
+
+**How.**
+
+```python
+from efficient_evals import build_method, plan_suite
+from efficient_evals.data import Suite, load_scores
+
+tasks = ["arc_challenge", "gsm8k", "winogrande"]
+history = Suite.of("leaderboard-v1", {t: load_scores(cache, t, {"harness": "open-llm-leaderboard-v1"}) for t in tasks})
+method = build_method({
+    "name": "tiny-joint",
+    "selectors": [{"kind": "anchor_points_irt", "irt": {"scope": "suite"}}],
+    "estimator": {"kind": "gp_irt", "ability": "suite"},
+})
+plan = plan_suite(method, history.frames, 100, history=history)
+plan.item_ids                      # {task: the 100 items to run on that task}
+results = plan.estimate(scores)    # scores[task]: the new system's scores on those items
+results["gsm8k"].estimate          # one estimate per task
+```
+
+`plan_suite` accepts a subset of the suite's tasks for methods that do not share an ability, so
+a user who wants one benchmark estimated can still use a model fitted over the whole suite
+(`scope: suite`, `ability: task`). With `ability: suite` the system must be run on every task
+planned.
 
 ### End to end
 
@@ -803,17 +1163,30 @@ output: reports/replay_example.csv
 
 | Key | Meaning |
 |---|---|
-| `tasks` | Cached tasks. `context` may be partial, as long as it picks out one cached version |
+| `tasks` | Cached tasks, each replayed on its own. `context` may be partial, as long as it picks out one cached version. A task may add [`item_weights`](#item-weights-itemframeweights) |
+| `suites` | Groups of cached tasks replayed together: `name`, `tasks` (names or full entries) and a `context` shared by them. Needed by methods with `scope: suite` or `ability: suite`; any method can run in one |
 | `split` | `kind` (`random`, `chronological`, `top_score`), `targets` (a share or a count), `seed`, `max_targets` |
 | `budgets` | Items to evaluate per system. Whole numbers are counts; numbers with a decimal point are shares of the task (`0.05` is 5%) |
 | `replications`, `level`, `seed` | Repetitions per budget, confidence level, random seed |
 | `methods` | Each as in [Methods from a config](#methods-from-a-config-build_method). The interval is an option of the estimator. A method may add `replications` to use its own number |
-| `output` | Optional CSV with one row per task, method and budget |
+| `output` | Optional CSV with one row per task, method and budget (and a `suite` column, empty for a task on its own) |
 | `save_replications` | Optional folder that receives every replication: one file per task and method, plus `index.json` with the config |
 
 **Why.** Every choice that affects a number is in one file, so a config plus the cache
 reproduces a result exactly, and changing the interval or the budgets is a one-line edit. A
 misspelt key or an unknown interval is rejected before anything runs.
+
+A suite is replayed on the systems that have results on all of its tasks, so every method in
+it is compared on the same target systems. Budgets are items per task and must be counts. The
+output still has one row per task: a study never reports a figure pooled over tasks.
+
+```yaml
+suites:
+  - name: leaderboard-v1
+    context: {harness: open-llm-leaderboard-v1}
+    tasks: [mmlu, arc_challenge, hellaswag, winogrande, gsm8k, truthfulqa]
+budgets: [10, 30, 60, 100]
+```
 
 A method that can't handle a task (the `exact` interval on graded scores) and a budget larger
 than a task are left out, with the reason reported. Live runs through Inspect will be driven by
@@ -834,31 +1207,36 @@ also run on it, so they need no downloaded data.
 
 | Piece | Status |
 |---|---|
-| tinyBenchmarks-style selection and estimators (IRT) | next |
-| IRT fitting (through `py-irt`, the `irt` extra) | with the tinyBenchmarks-style method |
+| Results of the tinyBenchmarks studies (per task, and the three modes on the leaderboard suite) | running |
+| Estimators that correct predictions with a random sample (prediction-powered inference) | next stage |
+| Active and adaptive selection (active inference, adaptive testing) | the stage after |
+| Item weights in the tinyBenchmarks methods, BestRand and anchor points | the abstraction is in; these methods have not opted in yet |
+| Stratified sampling by sub-task (the natural design under balance weights) | deferred until the stages above are done; item weights stay off by default |
 | Full study harness: config-driven runs, results tables, plots | alongside the methods |
 | Inspect adapter (the runner for live systems) | planned |
 | Estimator for mixed selections, giving intervals to the history-based methods | later, with prediction-powered inference |
 
-To add a selector or an estimator of your own, see [docs/methods.md](docs/methods.md).
+[docs/methods.md](docs/methods.md) explains how all the pieces interact and how to add a
+selector or an estimator of your own.
 
 ## Layout
 
 ```text
 src/efficient_evals/
-  data/       # result cache; item frame, score matrix, splits, simulated data
-  select/     # parts, selections, the selector interface; SRS, BestRand, anchor points, FixedIds, Custom
-  estimate/   # results, the estimator interface; Mean, SRSMean, WeightedMean, interval formulas
+  data/       # result cache; item frame, item weights, score matrix, suite, splits, simulated data
+  select/     # parts, selections, the selector interface; SRS, BestRand, anchor points (three kinds), ...
+  estimate/   # results, the estimator interface; Mean, SRSMean, WeightedMean, PIRT, GPIRT, intervals
   method.py   # Method (selectors + estimator) and Plan
+  suite.py    # SuitePlan and plan_suite: a plan per task of a suite, estimated together
   registry.py # build a method from a config dict
-  models/     # IRT fitting and ability estimation
+  models/     # IRT: fitting through py-irt (one task or a suite), ability of a new system
   evaluate/   # replay and its summary; studies driven by a YAML config; coverage from saved replays
   adapters/   # framework integrations; Inspect imports belong here
 configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies
 reports/      # summary tables written by studies; bestrand_coverage/index.html, a full report
 scripts/      # fetch_*.py, build_cache.py, replay.py, report_bestrand_coverage.py, check_bestrand_reference.py, ...
 tests/        # automated tests
-docs/         # methods.md: how to add a selector or an estimator; results notes per method
+docs/         # methods.md: how the code fits together and how to extend it; results and design notes per method
 data/         # local datasets and cache, excluded from git
 ```
 

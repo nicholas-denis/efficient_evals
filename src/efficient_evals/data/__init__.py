@@ -5,6 +5,8 @@ from .matrix import ScoreMatrix, load_scores
 from .result_cache import ResultCache, SystemKey
 from .simulate import Simulated, simulate_irt
 from .splits import Split, split_systems
+from .suite import Suite, suite_of
+from .weights import balance_weights, item_weights
 
 __all__ = [
     "ItemFrame",
@@ -12,8 +14,12 @@ __all__ = [
     "ScoreMatrix",
     "Simulated",
     "Split",
+    "Suite",
     "SystemKey",
+    "balance_weights",
+    "item_weights",
     "load_scores",
     "simulate_irt",
     "split_systems",
+    "suite_of",
 ]

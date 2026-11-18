@@ -25,7 +25,7 @@ With c = 0 this is the ordinary case above. In the code, `pool` is N - c.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -63,6 +63,7 @@ def srs_total_bounds(
     level: float = 0.95,
     fpc: bool = True,
     successes: npt.NDArray[np.int64] | None = None,
+    cap: float | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Confidence bounds on the total score of a pool, from a simple random sample of n of it.
 
@@ -71,6 +72,8 @@ def srs_total_bounds(
                the "t" and "z" intervals
     successes  number of right answers in the sample; needed by "exact" and "wilson", which
                are for binary scores
+    cap        the largest total the pool can have, when that is not `pool` (weighted
+               scores); used by the "t" and "z" intervals
     Returns (low, high) for the pool total, each between 0 and `pool`. Divide by the pool size
     for bounds on the mean. Bounds of the "exact" interval with the FPC are whole numbers.
     """
@@ -80,7 +83,8 @@ def srs_total_bounds(
         else:
             quantile = float(stats.norm.ppf(0.5 + level / 2))
         half = quantile * se
-        return np.clip(pool * (mean - half), 0.0, pool), np.clip(pool * (mean + half), 0.0, pool)
+        top = pool if cap is None else cap
+        return np.clip(pool * (mean - half), 0.0, top), np.clip(pool * (mean + half), 0.0, top)
     if successes is None:
         raise ScoreTypeError(f"the '{interval}' interval needs binary scores; use interval='t'")
     if interval == "exact" and fpc:
@@ -103,12 +107,17 @@ class _FittedSRSMean:
     sampled: int  # r: how many of the chosen items are treated as the random sample (the last r)
     pool: int  # how many items that sample is taken to represent
     kind: IntervalKind
+    weights: FloatArray | None = None  # item weights of the chosen items, if the frame has any
+    cap: float | None = None  # the largest weighted total the pool can have
 
     def estimate_many(
         self, scores: npt.ArrayLike, *, level: float = 0.95, method: str = ""
     ) -> Results:
         sel = self.selection
         values = check_score_matrix(scores, sel)
+        if self.weights is not None:
+            # the target is the mean of w_i * y_i over the frame; everything below is unchanged
+            values = values * self.weights[None, :]
         r, pool, big_n = self.sampled, self.pool, sel.N
         c = sel.n - r
         fixed_total = values[:, :c].sum(axis=1)
@@ -138,6 +147,7 @@ class _FittedSRSMean:
             level=level,
             fpc=self.fpc,
             successes=successes,
+            cap=self.cap,
         )
 
         return Results(
@@ -157,6 +167,7 @@ class _FittedSRSMean:
                 "pool": pool,
                 "take_all": c,
                 "assumed_srs": self.kind == "assumed",
+                "item_weights": self.weights is not None,
             },
         )
 
@@ -190,7 +201,14 @@ class SRSMean:
 
     Without `assume_srs` it handles a simple random sample of the whole frame, and a simple
     random sample of what take-all parts left: take-all items count with their exact scores.
+
+    Item weights. When the frame has weights, the target is the mean of w_i * y_i, and the
+    same formulas are applied to the weighted scores: the estimate stays unbiased and the
+    "t" and "z" intervals keep their meaning. "exact" and "wilson" are refused, because a
+    weighted score is not binary.
     """
+
+    handles_item_weights: ClassVar[bool] = True
 
     interval: IntervalMethod = "t"
     fpc: bool = True
@@ -224,4 +242,14 @@ class SRSMean:
             sampled, pool = selection.parts[-1].n, selection.parts[-1].pool_size
         if self.interval in ("t", "z") and sampled < 2:
             raise ValueError(f"the {self.interval} interval needs a sample of at least 2 items")
-        return _FittedSRSMean(selection, self.interval, self.fpc, sampled, pool, kind)
+        if frame.weights is None:
+            return _FittedSRSMean(selection, self.interval, self.fpc, sampled, pool, kind)
+        if self.interval in ("exact", "wilson"):
+            raise ScoreTypeError(
+                f"the '{self.interval}' interval needs binary scores, and a score with item "
+                "weights is not binary; use interval='t'"
+            )
+        weights = frame.weights[frame.positions(selection.item_ids)]
+        # all weights sum to N, so what the take-all items do not hold is left for the pool
+        cap = float(frame.N - weights[: selection.n - sampled].sum())
+        return _FittedSRSMean(selection, self.interval, self.fpc, sampled, pool, kind, weights, cap)

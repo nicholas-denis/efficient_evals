@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from efficient_evals.estimate.base import Estimator
+from efficient_evals.estimate.irt import GPIRT, PIRT
 from efficient_evals.estimate.mean import Mean
 from efficient_evals.estimate.srs import SRSMean
 from efficient_evals.estimate.weighted import WeightedMean
@@ -22,6 +23,7 @@ from efficient_evals.select.anchors import AnchorPointsOriginal, AnchorPointsSco
 from efficient_evals.select.base import Selector
 from efficient_evals.select.bestrand import BestRand
 from efficient_evals.select.fixed import Custom, FixedIds
+from efficient_evals.select.irt_anchors import IRTAnchors
 from efficient_evals.select.srs import SRS
 
 SELECTORS: dict[str, Callable[..., Selector]] = {}
@@ -72,6 +74,9 @@ register_selector("srs", SRS)
 register_selector("bestrand", BestRand)
 register_selector("anchor_points_original", AnchorPointsOriginal)
 register_selector("anchor_points_score_vector", AnchorPointsScoreVector)
+register_selector("anchor_points_irt", IRTAnchors)
 register_estimator("mean", Mean)
 register_estimator("srs_mean", SRSMean)
 register_estimator("weighted_mean", WeightedMean)
+register_estimator("p_irt", PIRT)
+register_estimator("gp_irt", GPIRT)

@@ -11,6 +11,7 @@ import numpy.typing as npt
 
 from .frame import ItemFrame
 from .result_cache import ResultCache, SystemKey
+from .weights import item_weights as weights_from
 
 FloatArray = npt.NDArray[np.float64]
 T = TypeVar("T")
@@ -60,14 +61,18 @@ class ScoreMatrix:
             raise KeyError(f"system {ex.args[0]!r} is not in the matrix") from None
 
     def truth(self) -> FloatArray:
-        """Each system's mean score over the items it was observed on (all items if complete).
+        """Each system's score over the items it was observed on (all items if complete).
 
+        The plain mean over items, or the weighted mean when the frame has item weights.
         Computed once and kept; the returned array is read-only.
         """
         return self.cached("truth", self._row_means)
 
     def _row_means(self) -> FloatArray:
-        if self.mask is None:
+        weights = self.frame.weights
+        if weights is not None:
+            means = self._weighted_row_means(weights)
+        elif self.mask is None:
             means = np.asarray(self.scores.mean(axis=1, dtype=np.float64))
         else:
             counts = self.mask.sum(axis=1)
@@ -75,6 +80,21 @@ class ScoreMatrix:
             with np.errstate(invalid="ignore", divide="ignore"):
                 means = np.asarray(totals / counts, dtype=np.float64)
         means.setflags(write=False)
+        return means
+
+    def _weighted_row_means(self, weights: FloatArray) -> FloatArray:
+        """sum(w * y) / sum(w) over each system's observed items, a block of rows at a time."""
+        means = np.empty(self.n_systems)
+        step = max(1, 4_000_000 // max(1, self.frame.N))
+        for start in range(0, self.n_systems, step):
+            rows = slice(start, start + step)
+            block = np.asarray(self.scores[rows], dtype=np.float64)
+            if self.mask is None:
+                means[rows] = block @ weights / weights.sum()
+            else:
+                seen = self.mask[rows]
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    means[rows] = np.where(seen, block, 0.0) @ weights / (seen @ weights)
         return means
 
     def cached(self, key: Hashable, compute: Callable[[], T]) -> T:
@@ -87,6 +107,14 @@ class ScoreMatrix:
             self._memo[key] = compute()
         value: T = self._memo[key]
         return value
+
+    def remember(self, key: Hashable, value: Any) -> None:
+        """Attach a fact about this matrix (the suite it belongs to, for instance)."""
+        self._memo[key] = value
+
+    def recall(self, key: Hashable) -> Any:
+        """What was attached or cached under `key`, or None."""
+        return self._memo.get(key)
 
     def values(
         self, item_ids: Sequence[str], systems: Sequence[SystemKey] | None = None
@@ -111,7 +139,7 @@ class ScoreMatrix:
         grid = np.ix_(rows, cols)
         return ScoreMatrix(
             tuple(self.systems[i] for i in rows),
-            self.frame if item_ids is None else ItemFrame.of(item_ids),
+            self.frame if item_ids is None else self.frame.sub(item_ids),
             np.ascontiguousarray(self.scores[grid]),
             None if self.mask is None else np.ascontiguousarray(self.mask[grid]),
         )
@@ -125,11 +153,14 @@ def load_scores(
     repeat: int = 0,
     complete_only: bool = True,
     drop_failed: bool = True,
+    item_weights: Mapping[str, Any] | None = None,
 ) -> ScoreMatrix:
     """Read every cached system of (task, context) into a ScoreMatrix.
 
     complete_only  keep only systems with a score on every item, so the result has no mask
     drop_failed    drop systems that score 0 on every item, which are failed runs in practice
+    item_weights   a config entry that defines the task's score as a weighted mean of its
+                   items (see `efficient_evals.data.weights`); None is the plain mean
     """
     systems, item_ids, scores, mask = cache.read_scope(task, context, repeat=repeat)
     if not systems:
@@ -146,4 +177,5 @@ def load_scores(
         systems = [s for s, k in zip(systems, keep, strict=True) if k]
     if mask is not None and bool(mask.all()):
         mask = None
-    return ScoreMatrix(tuple(systems), ItemFrame.of(item_ids), scores, mask)
+    weights = None if item_weights is None else weights_from(item_weights, item_ids)
+    return ScoreMatrix(tuple(systems), ItemFrame.of(item_ids, weights), scores, mask)

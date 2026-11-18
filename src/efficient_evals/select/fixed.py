@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
@@ -46,6 +46,7 @@ class FixedIds:
     ids: Sequence[str]
     design: str = "ids"
     needs_history: bool = False
+    handles_item_weights: ClassVar[bool] = True  # the choice does not depend on the weights
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "ids", tuple(self.ids))
@@ -75,6 +76,7 @@ class Custom:
     function: SelectFn
     design: str = "custom"
     needs_history: bool = False
+    handles_item_weights: ClassVar[bool] = True  # the choice does not depend on the weights
 
     def select(
         self,

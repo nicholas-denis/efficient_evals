@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
@@ -28,6 +28,7 @@ class SRS:
     """
 
     needs_history: bool = False
+    handles_item_weights: ClassVar[bool] = True  # the draw does not depend on the weights
 
     def select(
         self,
