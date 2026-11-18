@@ -21,7 +21,10 @@ from scipy import stats
 
 from efficient_evals.data.matrix import ScoreMatrix
 from efficient_evals.data.result_cache import SystemKey
+from efficient_evals.data.suite import Suite
+from efficient_evals.estimate.base import Results
 from efficient_evals.method import Method
+from efficient_evals.suite import SuitePlan
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -138,6 +141,66 @@ class BudgetSummary:
     width: float | None  # mean interval width
 
 
+class _Recorder:
+    """Collects one method's errors and intervals on one task's targets."""
+
+    def __init__(self, targets: ScoreMatrix, budgets: int, replications: int) -> None:
+        if not targets.complete:
+            raise ValueError("target systems must have a score on every item")
+        self.targets = targets
+        self.truth = targets.truth()
+        self.scores = np.asarray(targets.scores)
+        self.shape = (budgets, replications, targets.n_systems)
+        self.error = np.empty(self.shape, dtype=np.float32)
+        self.se: npt.NDArray[np.float32] | None = None
+        self.covered: npt.NDArray[np.bool_] | None = None
+        self.width: npt.NDArray[np.float32] | None = None
+        self.kind = "none"
+
+    def add(self, b: int, rep: int, results: Results) -> None:
+        self.error[b, rep] = results.estimate - self.truth
+        if results.se is not None:
+            if self.se is None:
+                self.se = np.full(self.shape, np.nan, dtype=np.float32)
+            self.se[b, rep] = results.se
+        if results.lower is not None and results.upper is not None:
+            if self.covered is None or self.width is None:
+                self.covered = np.zeros(self.shape, dtype=bool)
+                self.width = np.full(self.shape, np.nan, dtype=np.float32)
+                self.kind = results.interval_kind
+            self.covered[b, rep] = (results.lower <= self.truth) & (self.truth <= results.upper)
+            self.width[b, rep] = results.upper - results.lower
+
+    def result(
+        self, method: str, budgets: Sequence[int], level: float, seed: int, seconds: float
+    ) -> ReplayResult:
+        return ReplayResult(
+            method=method,
+            budgets=tuple(int(n) for n in budgets),
+            targets=self.targets.systems,
+            N=self.targets.frame.N,
+            truth=self.truth,
+            item_variance=self._item_variance(),
+            error=self.error,
+            se=self.se,
+            covered=self.covered,
+            width=self.width,
+            interval_kind=self.kind,
+            level=level,
+            seed=seed,
+            seconds=seconds,
+            binary=self.targets.frame.weights is None
+            and bool(((self.scores == 0) | (self.scores == 1)).all()),
+        )
+
+    def _item_variance(self) -> FloatArray:
+        """Variance over items of each target's scores (of w * y when the frame has weights)."""
+        weights = self.targets.frame.weights
+        if weights is None:
+            return np.asarray(self.scores.var(axis=1, ddof=1, dtype=np.float64))
+        return np.asarray((self.scores * weights[None, :]).var(axis=1, ddof=1))
+
+
 def replay(
     method: Method,
     targets: ScoreMatrix,
@@ -156,57 +219,72 @@ def replay(
     does not depend on which other budgets or how many replications were requested.
     One plan is made per (budget, replication) and shared by all targets.
     """
-    if not targets.complete:
-        raise ValueError("target systems must have a score on every item")
     if replications < 1 or not budgets:
         raise ValueError("need at least one budget and one replication")
+    recorder = _Recorder(targets, len(budgets), replications)
     frame = targets.frame
-    truth = targets.truth()
-    scores = np.asarray(targets.scores)
-    shape = (len(budgets), replications, targets.n_systems)
-    error = np.empty(shape, dtype=np.float32)
-    se: npt.NDArray[np.float32] | None = None
-    covered: npt.NDArray[np.bool_] | None = None
-    width: npt.NDArray[np.float32] | None = None
-    kind = "none"
-
     started = time.perf_counter()
     for b, n in enumerate(budgets):
         for rep in range(replications):
             rng = np.random.default_rng([seed, n, rep])
             plan = method.plan(frame, n, history=history, rng=rng)
             columns = frame.positions(plan.item_ids)
-            results = plan.estimate_many(scores[:, columns], level=level)
-            error[b, rep] = results.estimate - truth
-            if results.se is not None:
-                if se is None:
-                    se = np.full(shape, np.nan, dtype=np.float32)
-                se[b, rep] = results.se
-            if results.lower is not None and results.upper is not None:
-                if covered is None or width is None:
-                    covered = np.zeros(shape, dtype=bool)
-                    width = np.full(shape, np.nan, dtype=np.float32)
-                    kind = results.interval_kind
-                covered[b, rep] = (results.lower <= truth) & (truth <= results.upper)
-                width[b, rep] = results.upper - results.lower
+            recorder.add(b, rep, plan.estimate_many(recorder.scores[:, columns], level=level))
+    return recorder.result(method.name, budgets, level, seed, time.perf_counter() - started)
 
-    return ReplayResult(
-        method=method.name,
-        budgets=tuple(int(n) for n in budgets),
-        targets=targets.systems,
-        N=frame.N,
-        truth=truth,
-        item_variance=np.asarray(scores.var(axis=1, ddof=1, dtype=np.float64)),
-        error=error,
-        se=se,
-        covered=covered,
-        width=width,
-        interval_kind=kind,
-        level=level,
-        seed=seed,
-        seconds=time.perf_counter() - started,
-        binary=bool(((scores == 0) | (scores == 1)).all()),
-    )
+
+def replay_suite(
+    method: Method,
+    targets: Suite,
+    budgets: Sequence[int],
+    *,
+    history: Suite | None = None,
+    replications: int = 1000,
+    seed: int = 0,
+    level: float = 0.95,
+) -> dict[str, ReplayResult]:
+    """`replay` on every task of a suite at once: one `ReplayResult` per task.
+
+    budgets  items per task; every task is given the same number
+    In each (budget, replication) the method plans every task, and the target systems' scores
+    on all the chosen items go to one suite plan. A method that fits one ability across tasks
+    (`ability: suite`) uses them together. Any other method gets, task by task, exactly what
+    `replay` gives on that task: each task's plan draws from the generator `replay` would use.
+
+    Errors are measured per task against that task's own truth, and are never pooled over tasks.
+    """
+    if replications < 1 or not budgets:
+        raise ValueError("need at least one budget and one replication")
+    if history is not None and history.task_names != targets.task_names:
+        raise ValueError("history and targets must be suites of the same tasks, in the same order")
+    recorders = {
+        task: _Recorder(targets[task], len(budgets), replications) for task in targets.task_names
+    }
+    frames = targets.frames
+    started = time.perf_counter()
+    for b, n in enumerate(budgets):
+        for rep in range(replications):
+            plans = {
+                task: method.plan(
+                    frame,
+                    n,
+                    history=None if history is None else history[task],
+                    rng=np.random.default_rng([seed, n, rep]),
+                )
+                for task, frame in frames.items()
+            }
+            scores = {
+                task: recorders[task].scores[:, frames[task].positions(plan.item_ids)]
+                for task, plan in plans.items()
+            }
+            results = SuitePlan(method.name, plans).estimate_many(scores, level=level)
+            for task, recorder in recorders.items():
+                recorder.add(b, rep, results[task])
+    seconds = (time.perf_counter() - started) / len(recorders)
+    return {
+        task: recorder.result(method.name, budgets, level, seed, seconds)
+        for task, recorder in recorders.items()
+    }
 
 
 def _mean_and_se(per_replication: FloatArray) -> tuple[float, float]:

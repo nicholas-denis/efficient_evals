@@ -45,7 +45,7 @@ files = ["src/efficient_evals"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["scipy.*", "yaml"]  # these ship no type information
+module = ["scipy.*", "yaml", "py_irt.*", "pyro.*", "torch.*"]  # no type information, or optional
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

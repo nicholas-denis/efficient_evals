@@ -27,6 +27,10 @@ class ScoreTypeError(ValueError):
     """The scores are of a type the estimator cannot use, e.g. graded scores where binary are needed."""
 
 
+class ItemWeightsError(ValueError):
+    """A method was asked to estimate a weighted score (a frame with item weights) and cannot."""
+
+
 @dataclass(frozen=True)
 class Result:
     """An estimate of a system's mean score over the whole frame.

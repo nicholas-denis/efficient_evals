@@ -13,6 +13,7 @@ from efficient_evals.data.frame import ItemFrame
 from efficient_evals.estimate.base import (
     Estimator,
     FittedEstimator,
+    ItemWeightsError,
     Result,
     Results,
     estimate_many,
@@ -94,6 +95,19 @@ class Method:
             raise ValueError(f"method '{self.name}' needs the results of past systems (history)")
         if history is not None and history.frame.item_ids != frame.item_ids:
             raise ValueError("history must be over the same item frame")
+        if frame.weights is not None:
+            # a weighted score is a different target; every piece must say it estimates it
+            lacking = [
+                type(piece).__name__
+                for piece in (*self.selectors, self.estimator)
+                if not getattr(piece, "handles_item_weights", False)
+            ]
+            if lacking:
+                raise ItemWeightsError(
+                    f"this task's score is a weighted mean of its items (the frame has item "
+                    f"weights), which {' and '.join(lacking)} of method '{self.name}' "
+                    f"do not support yet"
+                )
         rng = rng if rng is not None else np.random.default_rng()
 
         parts: list[Part] = []

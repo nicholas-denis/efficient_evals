@@ -147,6 +147,50 @@ def _part(
     )
 
 
+def kmeans_anchors(
+    features: FloatArray, n: int, rng: np.random.Generator, trials: int
+) -> tuple[IntArray, FloatArray, float, int]:
+    """Anchors by k-means on item features, as tinyBenchmarks does for both of its variants.
+
+    Cluster the items into n groups (best of `trials` runs), take the item nearest each
+    centre as its anchor, and weight it by its cluster's share of the items. Returns the
+    anchors (positions among the rows of `features`), their weights, the mean squared distance
+    of an item to its centre, and the number of distinct feature rows.
+    """
+    total = len(features)
+    patterns, inverse, counts = unique_rows(features)
+    if n >= len(patterns):  # every distinct row is its own cluster
+        per_pattern = _spread(counts, n)
+        items, pattern_of = _draw_items(per_pattern, inverse, rng)
+        weights = counts[pattern_of] / total / per_pattern[pattern_of]
+        return items, weights, 0.0, len(patterns)
+    centres, labels, inertia = kmeans(
+        patterns, n, rng, weights=counts.astype(np.float64), trials=trials
+    )
+    cluster_items = np.bincount(labels, weights=counts, minlength=n)
+    # the row nearest each centre; a row already used up passes to the next nearest
+    room = counts.copy()
+    per_pattern = np.zeros(len(patterns), dtype=np.intp)
+    cluster_of_slot: list[tuple[int, int]] = []
+    patterns_sq = (patterns**2).sum(axis=1)
+    for c in range(n):
+        distance = patterns_sq - 2.0 * (patterns @ centres[c])
+        distance[room == 0] = np.inf
+        nearest = int(np.argmin(distance))
+        room[nearest] -= 1
+        per_pattern[nearest] += 1
+        cluster_of_slot.append((nearest, c))
+    items, pattern_of = _draw_items(per_pattern, inverse, rng)
+    # items come grouped by row; give each the weight of a cluster that chose it
+    clusters_by_pattern: dict[int, list[int]] = {}
+    for pattern, c in cluster_of_slot:
+        clusters_by_pattern.setdefault(pattern, []).append(c)
+    weights = (
+        np.array([cluster_items[clusters_by_pattern[int(p)].pop(0)] for p in pattern_of]) / total
+    )
+    return items, weights, inertia / total, len(patterns)
+
+
 @dataclass(frozen=True)
 class AnchorPointsOriginal:
     """Anchor points as in Vivek et al. (2024): k-medoids on 1 - correlation between items.
@@ -239,37 +283,6 @@ class AnchorPointsScoreVector:
             frame, n, history, self.sources, rng, exclude, "AnchorPointsScoreVector"
         )
         assert n is not None
-        patterns, inverse, counts = unique_rows(scores)
-        meta: dict[str, Any] = {"sources": used, "distinct_patterns": len(patterns)}
-        if n >= len(patterns):  # every pattern is its own cluster
-            per_pattern = _spread(counts, n)
-            items, pattern_of = _draw_items(per_pattern, inverse, rng)
-            weights = counts[pattern_of] / len(columns) / per_pattern[pattern_of]
-            meta["inertia"] = 0.0
-        else:
-            centres, labels, inertia = kmeans(
-                patterns, n, rng, weights=counts.astype(np.float64), trials=self.trials
-            )
-            cluster_items = np.bincount(labels, weights=counts, minlength=n)
-            # the pattern nearest each centre; a pattern already used up passes to the next nearest
-            room = counts.copy()
-            per_pattern = np.zeros(len(patterns), dtype=np.intp)
-            cluster_of_slot: list[tuple[int, int]] = []
-            patterns_sq = (patterns**2).sum(axis=1)
-            for c in range(n):
-                distance = patterns_sq - 2.0 * (patterns @ centres[c])
-                distance[room == 0] = np.inf
-                nearest = int(np.argmin(distance))
-                room[nearest] -= 1
-                per_pattern[nearest] += 1
-                cluster_of_slot.append((nearest, c))
-            items, pattern_of = _draw_items(per_pattern, inverse, rng)
-            # items come grouped by pattern; give each the weight of a cluster that chose it
-            clusters_by_pattern: dict[int, list[int]] = {}
-            for pattern, c in cluster_of_slot:
-                clusters_by_pattern.setdefault(pattern, []).append(c)
-            weights = np.array(
-                [cluster_items[clusters_by_pattern[int(p)].pop(0)] for p in pattern_of]
-            ) / len(columns)
-            meta["inertia"] = inertia / len(columns)
+        items, weights, inertia, distinct = kmeans_anchors(scores, n, rng, self.trials)
+        meta = {"sources": used, "distinct_patterns": distinct, "inertia": inertia}
         return _part(frame, columns, items, weights, SCORE_VECTOR_DESIGN, meta)

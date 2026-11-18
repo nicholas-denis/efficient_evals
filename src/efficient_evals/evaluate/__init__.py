@@ -1,6 +1,13 @@
 """Evaluation protocols, replay harnesses, metrics, reports, and CLI tools."""
 
-from .replay import BudgetSummary, ReplayResult, format_summary, replay, summarise
+from .replay import (
+    BudgetSummary,
+    ReplayResult,
+    format_summary,
+    replay,
+    replay_suite,
+    summarise,
+)
 from .study import (
     StudyConfig,
     TaskResult,
@@ -18,6 +25,7 @@ __all__ = [
     "format_summary",
     "load_study",
     "replay",
+    "replay_suite",
     "resolve_context",
     "run_study",
     "summarise",
