@@ -114,7 +114,7 @@ def test_shipped_configs_are_valid() -> None:
     } <= set(names)
     for name in names:
         config = load_study(folder / name)
-        assert config.methods and (config.tasks or config.suites)
+        assert config.methods and (config.tasks or config.suites or config.benchmarks)
 
 
 # ---------------------------------------------------------------- finding the cached task

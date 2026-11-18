@@ -1,0 +1,44 @@
+# What each benchmark is. A run config (configs/run_*.yaml) refers to these by name.
+#
+# A benchmark is a dataset together with every setting that changes its scores. All of the
+# settings below go into the key under which results are cached, so results obtained under
+# different settings are never mixed up, and changing a setting means running again.
+#
+#   task              the name results are stored under in the cache
+#   inspect           the Inspect task that runs it: `task` is its registered name, `args` are
+#                     the task's own options (few-shot count and so on), `scorer` picks one score
+#                     when the task reports several
+#   generate          generation settings that change scores (temperature, max_tokens, ...);
+#                     left empty, the provider's defaults apply
+#   version           a label to change when the task's code changes in a way that alters scores
+#   borrowed_history  past results for the same questions, measured under ANOTHER definition
+#                     (downloaded leaderboard data, another harness). A run uses them only when
+#                     it sets `history_strict: false`. `items` says how our item ids translate
+#                     into theirs
+#   frame             all: every item of the dataset is the benchmark.
+#                     borrowed: only the items the borrowed history covers are the benchmark
+#
+# The Inspect tasks come from the Inspect Evals package, with their default options.
+
+mmlu_pro:
+  task: mmlu_pro
+  inspect: {task: inspect_evals/mmlu_pro}
+  version: inspect-evals-0.29
+  # HELM Capabilities ran a 1,000-question subset on 68 systems, frontier models among them.
+  # Its item ids are "id" + the dataset's question_id, which is the id Inspect Evals uses.
+  frame: borrowed
+  borrowed_history:
+    context: {harness: helm-capabilities}
+    items: {kind: prefix, prefix: id}
+
+gsm8k:
+  task: gsm8k
+  inspect: {task: inspect_evals/gsm8k}
+  version: inspect-evals-0.29
+  # The Open LLM Leaderboard (v1) ran the 1,319 test questions on about 4,600 open models. It
+  # numbered them in an order of its own, so the two sides are matched by question text
+  # (scripts/item_maps.py build gsm8k).
+  frame: borrowed
+  borrowed_history:
+    context: {harness: open-llm-leaderboard-v1}
+    items: {kind: file, path: configs/item_maps/gsm8k_open-llm-leaderboard-v1.csv}

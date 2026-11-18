@@ -16,3 +16,10 @@ dist/
 
 issues.md
 questions.md
+
+# API keys
+.env
+
+# Inspect logs of live runs
+/logs/
+

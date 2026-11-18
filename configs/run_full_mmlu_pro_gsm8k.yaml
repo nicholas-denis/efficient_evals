@@ -1,0 +1,33 @@
+# Full results for two models on MMLU-Pro (the 1,000 questions HELM ran) and GSM8K (1,319):
+# every item is run, so each model's true score on each benchmark is known afterwards. The
+# models can then serve as targets in replay studies, and as history for later models.
+#
+#     uv run --no-sync python scripts/run.py configs/run_full_mmlu_pro_gsm8k.yaml --dry-run
+#     uv run --no-sync python scripts/run.py configs/run_full_mmlu_pro_gsm8k.yaml
+#
+# 4,638 calls in all, less whatever is already cached. Interrupt and rerun at will: every score
+# is stored as it arrives, and a rerun calls only what is missing.
+# See configs/run_example.yaml for what each key means.
+
+cache_dir: data/cache
+log_dir: logs/inspect
+definitions: configs/benchmarks.yaml
+
+benchmarks: [gsm8k, mmlu_pro]
+
+models:
+  - openai/gpt-5.4-nano-2026-03-17
+  - gemini/gemini-3.5-flash-lite
+
+endpoint:
+  inspect_prefix: openai-api/las
+  api_key_env: LAS_API_KEY
+  base_url_env: LAS_BASE_URL
+  headers: {x-litellm-tags: benchmarking}
+  max_connections: 10
+
+# no `method`: every item of each benchmark is run
+
+seed: 0
+on_error: continue      # a model whose calls fail is reported loudly; the others still run
+output: reports/run_full_mmlu_pro_gsm8k.csv

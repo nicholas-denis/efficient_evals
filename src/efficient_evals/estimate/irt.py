@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -159,6 +159,7 @@ class PIRT:
     fpc: bool = True
     ability: Ability = "task"
     kind: Kind = field(default="p_irt", init=False)
+    uses_history: ClassVar[bool] = True  # it fits an IRT model when the selection brings none
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "irt", IRTSettings.of(self.irt))

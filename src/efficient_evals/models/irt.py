@@ -36,6 +36,8 @@ import numpy as np
 import numpy.typing as npt
 from scipy.optimize import minimize
 
+from efficient_evals.data.focus import Focus
+from efficient_evals.data.matrix import draw_systems
 from efficient_evals.data.suite import Suite, suite_of
 
 if TYPE_CHECKING:
@@ -58,12 +60,16 @@ class IRTSettings:
     dims        number of ability dimensions; None chooses among `candidates` by validation
     candidates  dimensions tried when `dims` is None
     systems     how many history systems to fit on, drawn at random with `seed`; None uses all.
-                Fitting time grows in proportion.
+                Fitting time grows in proportion. Systems a mixed history marks as preferred
+                (the models run under the benchmark's own definition) are always included.
     epochs, lr  optimisation steps and learning rate of py-irt
     seed        seed of the fit and of the draw of systems
     device      "cpu" or "cuda"
     cache_dir   folder for fitted models; a fit with the same data and settings is loaded from
                 there instead of being repeated. None keeps fits in memory only.
+    focus       draw the `systems` mostly from around a place in the history's ranking, e.g.
+                `{at: 0.95, width: 0.15, floor: 0.1}` (see `efficient_evals.data.focus`).
+                None (the default) draws them evenly over the whole history
     scope       "task": a model per task, fitted to that task's history alone.
                 "suite": one model fitted to all tasks of a suite together; each task then uses
                 its items' part of it. Needs a history that belongs to a `Suite`.
@@ -78,9 +84,11 @@ class IRTSettings:
     device: str = "cpu"
     cache_dir: str | None = None
     scope: Literal["task", "suite"] = "task"
+    focus: Focus | Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "candidates", tuple(int(d) for d in self.candidates))
+        object.__setattr__(self, "focus", Focus.of(self.focus))
         if self.dims is not None and self.dims < 1:
             raise ValueError("dims must be at least 1")
         if self.dims is None and not self.candidates:
@@ -160,6 +168,18 @@ class IRTModel:
                 axis=2
             )
             out[start : start + step] = (1.0 / (1.0 + np.exp(-z))).mean(axis=1)
+        return out
+
+    def probabilities(self, thetas: npt.ArrayLike) -> FloatArray:
+        """Chance of a right answer on every item, one row per ability vector: [system, item]."""
+        abilities = np.asarray(thetas, dtype=np.float64).reshape(-1, self.dims)
+        a, b = self.discrimination, self.difficulty
+        out = np.empty((len(abilities), len(b)))
+        step = max(1, _CHUNK // max(1, a.size))
+        for start in range(0, len(abilities), step):
+            block = abilities[start : start + step]
+            z = np.clip(a[None, :, :] * block[:, None, :] - b[None, :, None], -_CLIP, _CLIP)
+            out[start : start + step] = 1.0 / (1.0 + np.exp(-z.sum(axis=2)))
         return out
 
     def ability(self, responses: npt.ArrayLike, positions: npt.ArrayLike) -> FloatArray:
@@ -602,7 +622,7 @@ def fit_irt(history: ScoreMatrix, settings: IRTSettings | None = None) -> IRTMod
     settings = settings or IRTSettings()
     if settings.scope == "suite":
         raise ValueError("these settings ask for a fit over a suite; use fit_irt_suite or irt_for")
-    rows = _training_rows(history.n_systems, settings)
+    rows = _training_rows(history, settings, history.truth())
     return _fit_blocks([_block("", history, rows)], settings, None)[0]
 
 
@@ -615,7 +635,9 @@ def fit_irt_suite(suite: Suite, settings: IRTSettings | None = None) -> dict[str
     holds its own task's item parameters, threshold, validation error and score variance.
     """
     settings = settings or IRTSettings(scope="suite")
-    rows = _training_rows(suite.n_systems, settings)
+    # a system's place in the ranking is its mean score over the suite's tasks
+    overall = np.mean(list(suite.truth().values()), axis=0)
+    rows = _training_rows(suite[suite.task_names[0]], settings, overall)
     blocks = [_block(task, suite[task], rows) for task in suite.task_names]
     models = _fit_blocks(blocks, settings, suite.name)
     return dict(zip(suite.task_names, models, strict=True))
@@ -642,11 +664,16 @@ def irt_for(
     return history.cached(("irt", resolved), lambda: fit_irt(history, resolved))
 
 
-def _training_rows(n_systems: int, settings: IRTSettings) -> IntArray:
-    if settings.systems is None or settings.systems >= n_systems:
-        return np.arange(n_systems, dtype=np.intp)
+def _training_rows(history: ScoreMatrix, settings: IRTSettings, scores: npt.ArrayLike) -> IntArray:
+    """The systems a model is fitted on: `settings.systems` of them, drawn with the fit's seed.
+
+    Systems the history marks as preferred (`ScoreMatrix.prefer`) are always among them, and
+    with `settings.focus` the others are drawn mostly from around a place in the ranking by
+    `scores`.
+    """
+    assert settings.focus is None or isinstance(settings.focus, Focus)
     rng = np.random.default_rng(settings.seed)
-    return np.sort(rng.choice(n_systems, size=settings.systems, replace=False)).astype(np.intp)
+    return draw_systems(history, settings.systems, rng, focus=settings.focus, scores=scores)
 
 
 def _digest(blocks: Sequence[_Block], settings: IRTSettings, suite: str | None) -> str:

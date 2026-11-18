@@ -19,6 +19,8 @@ from efficient_evals.estimate.mean import Mean
 from efficient_evals.estimate.srs import SRSMean
 from efficient_evals.estimate.weighted import WeightedMean
 from efficient_evals.method import Method
+from efficient_evals.predict import FactorModel, IRTPredictor, ItemMean, ScoreVectorRegression
+from efficient_evals.predict.base import Predictor
 from efficient_evals.select.anchors import AnchorPointsOriginal, AnchorPointsScoreVector
 from efficient_evals.select.base import Selector
 from efficient_evals.select.bestrand import BestRand
@@ -28,6 +30,7 @@ from efficient_evals.select.srs import SRS
 
 SELECTORS: dict[str, Callable[..., Selector]] = {}
 ESTIMATORS: dict[str, Callable[..., Estimator]] = {}
+PREDICTORS: dict[str, Callable[..., Predictor]] = {}
 
 
 def register_selector(kind: str, factory: Callable[..., Selector]) -> None:
@@ -40,6 +43,18 @@ def register_estimator(kind: str, factory: Callable[..., Estimator]) -> None:
     if kind in ESTIMATORS:
         raise ValueError(f"estimator kind '{kind}' is already registered")
     ESTIMATORS[kind] = factory
+
+
+def register_predictor(kind: str, factory: Callable[..., Predictor]) -> None:
+    if kind in PREDICTORS:
+        raise ValueError(f"predictor kind '{kind}' is already registered")
+    PREDICTORS[kind] = factory
+
+
+def build_predictor(config: Mapping[str, Any]) -> Predictor:
+    """A predictor from a dict such as `{kind: factor_model, rank: 16}`."""
+    predictor: Predictor = _build(PREDICTORS, config, "predictor")
+    return predictor
 
 
 def _custom(function: str, design: str = "custom", needs_history: bool = False) -> Custom:
@@ -80,3 +95,7 @@ register_estimator("srs_mean", SRSMean)
 register_estimator("weighted_mean", WeightedMean)
 register_estimator("p_irt", PIRT)
 register_estimator("gp_irt", GPIRT)
+register_predictor("item_mean", ItemMean)
+register_predictor("irt", IRTPredictor)
+register_predictor("score_vector_regression", ScoreVectorRegression)
+register_predictor("factor_model", FactorModel)

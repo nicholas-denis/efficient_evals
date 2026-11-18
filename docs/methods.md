@@ -22,6 +22,8 @@ Contents:
 13. [Adding an estimator](#13-adding-an-estimator)
 14. [Rules that keep results honest](#14-rules-that-keep-results-honest)
 15. [Testing a new method](#15-testing-a-new-method)
+16. [Running models: the run loop and backends](#16-running-models-the-run-loop-and-backends)
+17. [Predictors](#17-predictors)
 
 ## 1. The one idea
 
@@ -60,12 +62,16 @@ estimate/   Estimator.supports(selection)?  ──► fit ──► FittedEstima
 method.py   Method = selectors + estimator  ──► plan() ──► Plan(item_ids, estimate)
 suite.py    plan_suite() ──► SuitePlan: one Plan per task, estimated together
 models/     IRTModel: used by a selector (IRTAnchors) and by estimators (PIRT, GPIRT)
+predict/    Predictor ──► FittedPredictor.predict(positions, scores) ──► [system, N]
 evaluate/   replay / replay_suite ──► ReplayResult ──► summarise;   run_study(config)
+run/        run_evaluations(config, backend): plan ──► cache lookup ──► backend.run ──► estimate
+adapters/   inspect.py: InspectBackend, the only code that imports Inspect
 registry.py build_method(config): names in YAML ──► classes
 ```
 
 Dependencies point one way: `data` knows nothing of selectors, `select` nothing of
 estimators, and neither knows about replay. `models` is used by both `select` and `estimate`.
+`run` uses methods and the cache and knows nothing of Inspect: it talks to a `Backend`.
 Imports of Inspect are allowed only in `adapters/` (enforced by ruff).
 
 A call, end to end:
@@ -340,9 +346,29 @@ the seed, the budget and the replication), looks up every target system's scores
 items, estimates, and compares with `targets.truth()`. A summary pools the target systems and
 replications of one task. It never pools tasks.
 
+**Replay on benchmarks run here.** A study config may list `benchmarks` (names from the
+definitions file) next to `tasks` and `suites`. The targets are then the models with full
+results under the benchmark's own definition, and the history is either a split of those
+models (`history_strict: true`) or the benchmark's borrowed history (`false`). It uses the
+same history functions as the run loop (`run/history.py`), so a method is tested with exactly
+the history it would have in a live run.
+
+With `leave_one_out: true` each such model is the target in turn and the history is rebuilt
+without it (own models only, borrowed only, or both with `history_mix: true`). One replay is
+made per held-out model, each with its own history, and `combine_targets` puts them side by
+side so that the summary pools the held-out models. A history-based fit is therefore made
+once per held-out model, and kept in the IRT cache.
+
+**Reporting a study.** Always give four measures together, per method and budget: the mean
+absolute error of the estimate, the efficiency against simple random sampling, the coverage
+of the intervals, and their width. Efficiency alone hides a biased estimate's bad intervals;
+coverage alone hides intervals that are needlessly wide. `scripts/summarize_study.py` prints
+the four from a study's CSV (median over tasks with the range, and each task with
+`--by-task`). A median over tasks compares methods; it is not a result for any benchmark.
+
 In production there is no replay: the same `Method.plan` and `Plan.estimate` (or `plan_suite`
 and `SuitePlan.estimate`) are used, the scores come from running the system, and the output is
-an estimate and interval per benchmark.
+an estimate and interval per benchmark (section 16).
 
 ## 11. Configs and the registry
 
@@ -473,3 +499,112 @@ an object with `estimate(y, level=..., method=...)`, where `y` is aligned with
   (`tests/test_item_weights.py`).
 - When you speed up a computation, keep the plain version reachable and test the two against
   each other (`test_fast_path_computes_the_same_logits`).
+
+## 16. Running models: the run loop and backends
+
+`evaluate/` tests methods on systems whose results are known. `run/` uses a method on a system
+whose results are not: it gets the scores by running the model.
+
+| Piece | Role |
+|---|---|
+| `BenchmarkSpec` (`run/config.py`) | What a benchmark is: cache task name, Inspect task and arguments, generation settings, version, optional borrowed history. `run_context()` builds the cache context from the definition alone |
+| `RunConfig` | Models, benchmarks, endpoint, optional method, `history_strict`, seed, `on_error`, `dry_run` |
+| `resolve_history` (`run/history.py`) | The history a method may use: same-definition results, or borrowed ones through an item map |
+| `map_items` (`data/item_map.py`) | Our item ids translated into another definition's ids |
+| `Backend` (`run/evaluate.py`) | A protocol: `item_ids(spec)`, `preflight(config)`, `run(spec, model, item_ids, config) -> RunOutcome` |
+| `run_evaluations` | The loop below |
+| `InspectBackend` (`adapters/inspect.py`) | The backend that uses Inspect |
+
+```text
+for each benchmark:
+    context = spec.run_context()                 the cache key, from the definition alone
+    items   = the benchmark's items              asked from the backend once, then kept in
+                                                 <cache>/frames/
+    history = resolve_history(...)               only if the method or its estimator uses one
+    plan    = method.plan(frame, n, history)     one plan per benchmark: the same items for
+                                                 every model (seeded by seed and benchmark)
+    for each model:
+        hit     = cache.get(...)                 what is already there
+        outcome = backend.run(missing items)     only if something is missing
+        cache.put(outcome.scores)                at once, before anything else
+        failures -> reported loudly; no estimate from an incomplete set
+        result  = plan.estimate(scores)          one row per model and benchmark
+```
+
+Design rules:
+
+- **The context is computed from the config, not from Inspect.** That is what lets a second run
+  find its results without loading the task. It also means a change in the task's code is
+  invisible to the cache unless `version` is changed with it; the Inspect and task versions
+  are recorded beside each score as provenance.
+- **Scores are stored the moment they exist.** `RunOutcome` separates `scores` from `failed`;
+  the loop stores the first and reports the second. `ResultCache.get_or_run` follows the same
+  rule.
+- **History is explicit.** Same-definition history is preferred; borrowed history is used
+  only with `history_strict: false`, when the first has too few systems; the two are stacked
+  only with `history_mix: true`. The output row says which, with the count of each kind. The
+  models being evaluated are excluded from history.
+- **A mixed history marks its own-definition systems as preferred** (`ScoreMatrix.prefer`).
+  Any code that takes a random subset of history systems must draw it with
+  `draw_systems(history, k, rng, focus=...)`, which always includes the preferred ones; the
+  IRT fit and the anchor-point selectors do. With nothing preferred and no focus it makes the
+  same draw as before.
+- **One mechanism for which history systems are used.** `Focus(at, width, floor)`
+  (`data/focus.py`) turns each history system's rank by full score into a weight, and
+  `draw_systems` draws with those weights. A selector or model that subsamples the history
+  should take a `focus` option and pass it there, as `IRTSettings`, the anchor-point
+  selectors and `BestRand` do; `Focus.of` turns the config mapping into the object. It is off
+  by default, and it is part of a fit's identity, so a focused fit never reuses an even one.
+- **A method that uses no history loads none.** A selector says so with `needs_history`; an
+  estimator that may fit a model from history says so with `uses_history` (the IRT estimators).
+- **A backend never raises for a failed call.** It returns the failure in `RunOutcome.failed`
+  with the endpoint's message. It raises `CallsFailed` only from `preflight`, when nothing can
+  be called at all.
+
+Writing another backend (another harness, a local runner) means implementing the three methods
+of `Backend`; `tests/test_run.py` has a 30-line stand-in to copy. Item ids must be stable from
+run to run: a backend should refuse a dataset whose items have no ids of their own.
+
+Testing: `tests/test_run.py` covers the loop with the stand-in backend (cache reuse, same items
+across models, history rules, failures). `tests/test_inspect_adapter.py` runs real Inspect
+evaluations on Inspect's mock model, with no key and no network.
+
+## 17. Predictors
+
+A third kind of piece, next to selectors and estimators. A selector chooses items; an
+estimator turns scores into a benchmark score with an interval; a **predictor** gives a
+system's expected score on every item. Estimators that use predictions take a predictor as an
+option, so any predictor works with any of them.
+
+| Piece | Role |
+|---|---|
+| `Predictor` (`predict/base.py`) | a protocol: `fit(frame, *, history) -> FittedPredictor` |
+| `FittedPredictor` | `predict(positions, scores) -> [system, N]`, and `adaptive` |
+| `check_observed`, `need_history` | input checks to reuse |
+| `imputed_score` | the benchmark score the predictions imply when observed scores are kept |
+| `build_predictor`, `register_predictor` (`registry.py`) | predictors by `kind` in configs |
+
+Rules for a new predictor:
+
+- **Return every item.** `predict` returns one column per item of the frame, in frame order,
+  the observed items included. For an observed item return the model's fitted value, not the
+  observed score: an estimator that works with residuals needs both.
+- **Stay in [0, 1].** Clip if the model can leave it, and say so.
+- **Say whether you are adaptive.** `adaptive = False` promises that the predictions do not
+  depend on the system's scores (the item mean). An estimator may rely on that promise for
+  unbiasedness.
+- **Do not estimate.** No benchmark score, no interval. If your method has both a prediction
+  and a rule for using it, split them, as p-IRT is the IRT predictor plus imputation.
+- **Fit to the history once.** Put the fit in `history.cached(key, compute)`, with every
+  setting that changes it in the key, as `FactorModel` does.
+- **Draw history systems with `draw_systems`,** and take a `focus` option if you subsample
+  them, so that mixed histories and the focus work for your predictor too.
+- **Be batched.** `scores` has one row per system; replay calls `predict` with hundreds of
+  systems at once. Avoid a Python loop over systems where a batched solve will do
+  (`ScoreVectorRegression` solves one n-by-n system for all systems together).
+
+Testing: check `predict` against a by-hand or reference computation
+(`test_score_vector_regression_is_ridge_on_the_history_scores` compares with scikit-learn);
+check a property the method should have (`test_factor_model` checks that the fitted vector
+maximises the posterior); and compare with `ItemMean` on simulated data, stating in the test
+what was found, including when the new predictor is worse.
