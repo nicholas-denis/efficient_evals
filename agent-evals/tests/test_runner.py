@@ -67,11 +67,14 @@ def test_runner_writes_comparison_summaries(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "load_task", make_task)
     monkeypatch.setattr(runner, "task_parameters", lambda *args: {})
+    # The runner must only build a CLI adapter, never import a particular agent.
+    from inspect_ai.solver import generate
+    monkeypatch.setattr(runner, "cli_agent", lambda *args, **kwargs: generate())
     args = parser().parse_args(["--model", "mockllm/model", "--output", str(tmp_path / "comparison")])
     assert run(args) == 0
     manifest = json.loads((args.output / "manifest.json").read_text())
     assert manifest["status"] == "completed"
-    assert set(manifest["agents"]) == {"inspect", "python", "monty", "langgraph"}
+    assert set(manifest["agents"]) == {"codex", "python"}
     for logs in manifest["agents"].values():
         assert logs[0]["scored"] == 1
         assert logs[0]["errors"] == 0
@@ -87,3 +90,30 @@ def test_proxy_configuration_from_environment(monkeypatch):
     assert args.model == "openai-api/proxy/openai/gpt-6.1-terra"
     assert args.model_base_url == "https://your-provider.example/v1"
     assert args.model_args == {"api_key_var": "OPENAI_API_KEY"}
+
+
+def test_opaque_cli_can_run_without_model_credentials(tmp_path, monkeypatch):
+    import agent_evals.runner as runner
+    from inspect_ai.model import ModelOutput
+    from inspect_ai.scorer import match
+    from inspect_ai.solver import solver
+
+    @solver
+    def offline():
+        async def solve(state, generate):
+            state.output = ModelOutput.from_content(model="cli/offline", content="done")
+            return state
+        return solve
+
+    monkeypatch.delenv("INSPECT_EVAL_MODEL", raising=False)
+    monkeypatch.setattr(runner, "load_task", lambda *args: Task(
+        dataset=[Sample(id="a", input="issue", target="done")], scorer=match()))
+    monkeypatch.setattr(runner, "task_parameters", lambda *args: {})
+    monkeypatch.setattr(runner, "cli_agent", lambda *args, **kwargs: offline())
+    config = tmp_path / "agents.json"
+    config.write_text(json.dumps({"agents": [{"name": "offline", "command": ["/opt/agent"], "model_bridge": False}]}))
+    args = parser().parse_args(["--agents-config", str(config), "--output", str(tmp_path / "run")])
+    assert run(args) == 0
+    manifest = json.loads((args.output / "manifest.json").read_text())
+    assert manifest["cli_agents"]["offline"]["model_telemetry"] == "not_observed"
+    assert manifest["agents"]["offline"][0]["usage"] == {}

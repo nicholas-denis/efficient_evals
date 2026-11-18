@@ -19,7 +19,10 @@ from inspect_ai import Task, eval
 from inspect_ai.dataset import MemoryDataset
 from inspect_ai.log import EvalLog
 
-from agent_evals.agents import AGENTS
+from agent_evals.cli_adapter import cli_agent, load_cli_configs
+from agent_evals.images import IMAGE_TEMPLATE, build_images
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 BENCHMARKS = {
     "swe_bench": "inspect_evals.swe_bench:swe_bench",
@@ -104,21 +107,29 @@ def write_json(path: Path, data: object) -> None:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", default=os.environ.get("INSPECT_EVAL_MODEL"),
-                   required=not os.environ.get("INSPECT_EVAL_MODEL"), help="Inspect model; defaults to INSPECT_EVAL_MODEL")
+                   help="Inspect model for bridged agents; defaults to INSPECT_EVAL_MODEL")
     p.add_argument("--model-base-url", default=os.environ.get("INSPECT_EVAL_MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"))
     p.add_argument("--model-args", type=json.loads,
                    default=json.loads(os.environ.get("INSPECT_EVAL_MODEL_ARGS", "{}")),
                    help="JSON provider arguments; defaults to INSPECT_EVAL_MODEL_ARGS")
     p.add_argument("--benchmark", default="swe_bench", help="Registered name or module:factory")
     p.add_argument("--task-args", type=json.loads, default={}, help="JSON arguments to the upstream task")
-    p.add_argument("--agents", nargs="+", choices=list(AGENTS), default=list(AGENTS))
-    p.add_argument("--limit", type=int, default=3, help="First N samples; 0 runs the full dataset")
+    p.add_argument("--agents-config", type=Path, default=PROJECT_ROOT / "configs/agents.json",
+                   help="JSON profiles for arbitrary non-interactive CLI agents")
+    p.add_argument("--agents", nargs="+", help="Names from --agents-config; defaults to all profiles")
+    p.add_argument("--build-agent-images", action="store_true", help="Build runtime layers on the selected benchmark images")
+    p.add_argument("--agent-dockerfile", type=Path, default=PROJECT_ROOT / "docker/agent-runtime.Dockerfile")
+    p.add_argument("--codex-binary", type=Path, help="Linux Codex binary to include in runtime images; defaults to codex on PATH")
+    p.add_argument("--limit", type=int, default=20, help="First N samples; default 20; 0 runs the full dataset")
     p.add_argument("--sample-ids", nargs="+", help="Explicit ordered IDs; overrides --limit")
-    p.add_argument("--max-steps", type=int, default=40)
-    p.add_argument("--token-limit", type=int, default=100000, help="Total tokens per sample")
-    p.add_argument("--time-limit", type=int, default=1800, help="Seconds per sample")
+    p.add_argument("--max-steps", type=int, default=200)
+    p.add_argument("--token-limit", type=int, default=1000000, help="Total tokens per sample")
+    p.add_argument("--time-limit", type=int, default=3600, help="Seconds per sample")
     p.add_argument("--tool-timeout", type=int, default=210)
     p.add_argument("--max-samples", type=int, default=1, help="Concurrent samples")
+    p.add_argument("--batch-size", type=int, default=4, help="Instances per image-build/evaluation batch")
+    p.add_argument("--parallel-agents", action="store_true",
+                   help="Run each agent in its own process against the same image batch; max-samples applies per agent")
     p.add_argument("--output", type=Path, help="New results directory; default results/<UTC timestamp>")
     p.add_argument("--prepare-only", action="store_true", help="Save configuration and sample selection without inference")
     return p
@@ -135,8 +146,8 @@ def run(args: argparse.Namespace) -> int:
         "command": sys.argv,
         "config": vars(args),
         "python": platform.python_version(),
-        "packages": {name: version(name) for name in ["inspect-ai", "inspect-evals", "swebench", "langgraph", "pydantic-monty"]},
-        "comparison_note": "Same base tools and prompt; Monty adds a Python coordination tool and its usage instructions.",
+        "packages": {name: version(name) for name in ["inspect-ai", "inspect-evals", "swebench"]},
+        "comparison_note": "External CLI agents own their model/tool loops. Inspect owns task setup, sandbox, model bridge, budgets, and scoring.",
         "status": "preparing",
         "agents": {},
     }
@@ -144,9 +155,28 @@ def run(args: argparse.Namespace) -> int:
     frozen = subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True, text=True, check=True)
     (output / "requirements-freeze.txt").write_text(frozen.stdout)
     try:
+        configs = load_cli_configs(args.agents_config)
+        names = args.agents or list(configs)
+        unknown = set(names) - configs.keys()
+        if unknown:
+            raise ValueError(f"Unknown CLI agent names: {sorted(unknown)}")
+        if not args.model and not args.prepare_only:
+            if any(configs[name].model_bridge for name in names):
+                raise ValueError("Bridged agents require --model or INSPECT_EVAL_MODEL")
+            args.model = "mockllm/model"  # No calls are made for opaque/offline CLIs.
+        manifest["config"]["agents"] = names
+        manifest["cli_agents"] = {name: configs[name].metadata() for name in names}
+        effective_task_args = dict(args.task_args)
         task = load_task(args.benchmark, args.task_args)
-        manifest["task_parameters"] = task_parameters(args.benchmark, args.task_args)
         ids = select_samples(task, args.limit, args.sample_ids)
+        if args.build_agent_images:
+            manifest["base_images"] = {str(s.id): (s.metadata or {}).get("image_name") for s in task.dataset}
+            manifest["agent_images"] = build_images(task, args.agent_dockerfile, output / "image-builds", args.codex_binary)
+            effective_task_args["image_name_template"] = IMAGE_TEMPLATE
+            task = load_task(args.benchmark, effective_task_args)
+            select_samples(task, args.limit, ids)
+        manifest["effective_task_args"] = effective_task_args
+        manifest["task_parameters"] = task_parameters(args.benchmark, effective_task_args)
         manifest["sample_ids"] = ids
         manifest["task_metadata"] = task.metadata
         manifest["sandbox_images"] = {
@@ -165,19 +195,18 @@ def run(args: argparse.Namespace) -> int:
         return 0
 
     all_ok = True
-    for name in args.agents:
+    for name in names:
         print(f"Evaluating {name}: {len(ids)} samples with {args.model}", flush=True)
         try:
             # A fresh upstream Task retains its setup, scorer, and sandbox config.
-            agent_task = load_task(args.benchmark, args.task_args)
+            agent_task = load_task(args.benchmark, effective_task_args)
             select_samples(agent_task, args.limit, ids)
             agent_task.message_limit = None
-            options = {"timeout": args.tool_timeout}
-            if name != "inspect":
-                options["max_steps"] = args.max_steps
             logs = eval(
                 agent_task,
-                solver=AGENTS[name](**options),
+                solver=cli_agent(configs[name], timeout=args.time_limit,
+                                 artifacts=output / name / "cli", max_steps=args.max_steps,
+                                 tool_timeout=args.tool_timeout),
                 model=args.model,
                 model_args=args.model_args,
                 model_base_url=args.model_base_url,
@@ -222,7 +251,13 @@ def write_summary(output: Path, manifest: dict) -> None:
 
 def main() -> None:
     load_dotenv()
-    raise SystemExit(run(parser().parse_args()))
+    args = parser().parse_args()
+    if args.batch_size < 1:
+        raise SystemExit("--batch-size must be positive")
+    if args.build_agent_images and not args.prepare_only:
+        from .suite import run_suite
+        raise SystemExit(run_suite(args))
+    raise SystemExit(run(args))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+{
+  "agents": [
+    {
+      "name": "python",
+      "command": [
+        "/opt/agent-runtime/bin/python",
+        "/opt/coding-agents/python_agent.py",
+        "--max-steps",
+        "{max_steps}",
+        "--tool-timeout",
+        "{tool_timeout}"
+      ],
+      "files": {
+        "../agents/python_agent.py": "/opt/coding-agents/python_agent.py"
+      }
+    },
+    {
+      "name": "codex",
+      "command": [
+        "bash",
+        "/opt/coding-agents/codex_agent.sh"
+      ],
+      "files": {
+        "../agents/codex_agent.sh": "/opt/coding-agents/codex_agent.sh"
+      }
+    }
+  ]
+}

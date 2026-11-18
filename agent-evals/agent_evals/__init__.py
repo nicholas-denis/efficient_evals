@@ -1,1 +1,1 @@
-"""Generic coding agents evaluated with Inspect AI."""
+"""Inspect evaluation wrapper for independent non-interactive CLI agents."""

@@ -1,177 +1,255 @@
-# Coding agent evaluations
+# CLI coding-agent evaluations
 
-Four generic coding agents, evaluated with Inspect AI and the existing
-`inspect_evals` benchmark implementations. Python 3.12+ and Docker Compose v2
-are required for SWE-bench.
+Inspect is the evaluation wrapper. An agent is an independent, non-interactive
+executable, written in any language. The wrapper does not import agent code or
+provide its tool loop. It launches a command inside the benchmark container,
+passes the public issue, waits for exit, and lets `inspect_evals` grade the files
+that command changed.
 
-| Agent | Orchestration |
-| --- | --- |
-| `inspect` | `inspect_ai.agent.react`, adapted with `as_solver` |
-| `python` | Explicit Python model/tool loop, without an agent framework |
-| `monty` | Python loop plus an actual `pydantic_monty.AsyncMonty` code tool |
-| `langgraph` | Compiled `StateGraph` with model and tool nodes and conditional edges |
+## The boundary
 
-All agents use Inspect's provider-neutral model client, tracing, and sandbox
-tools (`bash`, `python`, `text_editor`). “Pure Python” refers to orchestration;
-it still uses the Inspect SDK to integrate models and evaluation tools. Agents
-receive the public task messages, never reference patches in benchmark metadata.
-Their prompt is shared. The Monty agent additionally gets `run_monty` and usage
-instructions, so comparisons include that capability difference.
+```text
+Inspect + inspect_evals                    Agent process in task container
+--------------------------------------    ---------------------------------
+load issue and exact repository checkout -> stdin / prompt-file argument
+start sandbox and optional model proxy  -> ordinary model API endpoint
+launch configured argv                  -> agent's own loop, tools, file edits
+record model usage through the proxy    <- ordinary model API requests
+wait for exit; save stdout/stderr        <- process output and exit status
+run upstream tests on the changed files
+```
 
-Monty runs Python control flow in a resource-limited Rust interpreter. It can
-call `await bash(command)` to work in the sample's Docker container. It has no
-mounted host filesystem. Snippets have fresh globals. Repository Python code and
-tests run in the container, since Monty is not a replacement for that runtime.
+The standard CLI contract is:
 
-## Install and configure
+- The command runs in the sample's repository directory (`/testbed` for SWE-bench).
+- The public prompt is supplied on stdin. Commands can instead use `{prompt}` or
+  `{prompt_file}` in their argv, or the `AGENT_PROMPT_FILE` environment variable.
+- The agent modifies files directly and exits without interactive input.
+- Exit status zero means the process completed; the benchmark scorer determines
+  whether the patch is correct. A nonzero exit becomes a sample error.
+- Agents own their tools and tool execution. No `TaskState`, Python callbacks,
+  reference patches, or hidden-test metadata are passed to them.
+
+[cli_adapter.py](agent_evals/cli_adapter.py) is the Inspect integration.
+The runner reads command profiles; adding an agent does not require changing
+that Python adapter.
+
+## Model access and limits
+
+By default the wrapper uses Inspect's `sandbox_agent_bridge`. It supplies
+OpenAI, Anthropic, and Gemini API endpoints on the container's loopback interface.
+The CLI calls a normal model API; Inspect routes those calls to the configured
+backend, records usage, and enforces the evaluation's token/turn limits.
+The backend API key stays on the host. The CLI receives a dummy credential.
+Keep real credentials in the host environment or ignored `.env`, not in command
+profiles or command-line arguments.
+
+The examples use `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `AGENT_MODEL=inspect`.
+Your actual backend model is selected by the wrapper's `--model` option or
+`INSPECT_EVAL_MODEL`. This supports an agent implemented with an SDK, raw HTTP,
+a native binary, or another language.
+
+A command that does not use these supported model endpoints can still run with
+`"model_bridge": false`, but its internal model usage is **not observable** and
+Inspect cannot enforce its token/turn budget. The process timeout and benchmark
+scoring still apply. Direct network access remains governed by the task sandbox.
+
+## Independent example agents
+
+| CLI | Agent implementation | Dependencies inside the agent process |
+| --- | --- | --- |
+| `python` | [python_agent.py](agents/python_agent.py): explicit HTTP/model/tool loop | Python standard library only; no Inspect imports |
+| `codex` | [codex_agent.sh](agents/codex_agent.sh): bash script invoking `codex exec` | Codex Linux executable |
+
+These are independent scripts with no shared agent code. Run the Python agent
+as `python3 agents/python_agent.py` and the Codex agent as
+`bash agents/codex_agent.sh`. Each has one script entry point. Python contains its
+own model client, command tool, and loop. Codex supplies its own implementation.
+Neither agent imports Inspect or the evaluation wrapper.
+
+The two agents use different prompts, tools, and repair policies, so these runs
+compare agents, not orchestration frameworks in isolation.
+
+Each example also runs directly outside evaluation, using your own exported API
+configuration. For example, the Python CLI needs no installed third-party packages:
+
+```bash
+printf '%s' 'Fix the issue described here' | python3 -S \
+  agents/python_agent.py --model your-model \
+  --base-url https://your-provider.example/v1 --cwd /path/to/repository
+```
+
+## Install
+
+The host needs Python 3.12+, Docker, and Docker Compose v2:
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 cp .env.example .env
-# Set the selected provider's API key in .env (gitignored).
-docker info
-docker compose version
+# Set your backend API key and model configuration in .env.
 ```
 
 Direct dependencies are pinned in `pyproject.toml`; `requirements.lock` records
-the installed environment. To reproduce that full environment, install it before
-the editable project with `pip install -r requirements.lock`.
-SWE-bench is pinned to 3.0.17 because the scorer in Inspect Evals 0.29.0 imports
-constants that are no longer exported by SWE-bench 5.x.
+the host environment. SWE-bench is pinned to 3.0.17 for compatibility with the
+Inspect Evals 0.29.0 scorer.
 
-## Run a matched SWE-bench pilot
-
-```bash
-.venv/bin/agent-evals --model openai/gpt-5-mini --limit 3
-```
-
-The model is required: choose a model available with your provider credentials.
-You can instead set `INSPECT_EVAL_MODEL` in `.env` and omit `--model`.
-For an OpenAI-compatible proxy, also set `OPENAI_BASE_URL` in `.env` or pass
-`--model-base-url https://your-provider.example/v1`. A proxy-issued key must be
-sent to that provider's endpoint.
-
-For example, configure an OpenAI-compatible proxy in `.env` alongside your
-`OPENAI_API_KEY`:
+For an OpenAI-compatible proxy, an example `.env` configuration is:
 
 ```dotenv
+OPENAI_API_KEY=your-key
 INSPECT_EVAL_MODEL=openai-api/proxy/openai/gpt-6.1-terra
 INSPECT_EVAL_MODEL_BASE_URL=https://your-provider.example/v1
 INSPECT_EVAL_MODEL_ARGS='{"api_key_var":"OPENAI_API_KEY","responses_api":true}'
 ```
 
-`openai-api/proxy/` selects Inspect's compatible API adapter; requests contain the
-exact upstream model ID `openai/gpt-6.1-terra`. The service label `proxy` is local
-to Inspect and is removed before sending the request. The Responses API enables
-tool calls with this model's reasoning. Run the configured comparison with:
+`openai-api/proxy/` selects Inspect's provider adapter and service label. The
+backend receives `openai/gpt-6.1-terra`. The CLI inside the container instead
+requests `inspect` from the local bridge; it does not need the backend identity.
+
+## Run the examples on SWE-bench
 
 ```bash
-.venv/bin/agent-evals --limit 3
+.venv/bin/agent-evals --limit 20 --build-agent-images
 ```
 
-Change the model ID in `.env` or pass `--model` to compare another model later.
-Provider options can also be passed with `--model-args` as JSON.
-The command runs all four agents sequentially on the same first three instances
-of the upstream pinned SWE-bench Verified dataset. This is an end-to-end pilot,
-not a representative benchmark estimate. Defaults: one concurrent sample,
-40 model turns, 100,000 total tokens and 1,800 seconds per sample. The token
-budget includes cumulative cached input as well as output. The upstream
-30-message cap is removed so that the shared turn limit governs each agent.
-Errors remain errors and are not turned into zero scores. A run with any errors
-returns a nonzero exit status and an `incomplete` manifest.
+The runner builds and evaluates four instances per batch, using fresh containers
+for each agent. New batch images/cache are reclaimed afterward; resources that
+existed when the run started are preserved. Results are saved after each batch.
+With `--parallel-agents`, each agent runs in its own evaluator process against
+the same image batch. Four samples per agent means eight concurrent evaluations
+for two agents, while retaining just four instance images.
+Image building
+can use the network to install runtimes. The benchmark containers retain the
+upstream no-network setting; model calls travel through the local bridge.
+
+[docker/agent-runtime.Dockerfile](docker/agent-runtime.Dockerfile) installs a
+separate Python runtime and the supplied Linux Codex executable. It does
+not replace the repository's Python/test environment. A Linux Codex binary must be on PATH, or supplied with `--codex-binary`.
+Source files declared in
+[configs/agents.json](configs/agents.json) are uploaded outside the repository
+before execution. The Docker build context is only `docker/`, not the workspace
+or `.env`.
+
+The default first 20 SWE-bench Verified instances are Astropy cases, not a
+representative performance estimate. Defaults per sample: 1,000,000 cumulative
+tokens (including cached input), 200 model calls, and 3,600 seconds. `--max-steps`
+and `--tool-timeout` can also be passed to CLIs through profile placeholders;
+custom commands decide which agent-specific flags they accept.
 
 ```bash
-# Explicit IDs make runs comparable across settings.
-.venv/bin/agent-evals --model openai/gpt-5-mini \
-  --sample-ids astropy__astropy-12907 astropy__astropy-13033 astropy__astropy-13236
+# One independent agent, one instance:
+.venv/bin/agent-evals --agents python --limit 1 --build-agent-images
 
-# Full 500-instance comparison (substantially more inference and disk usage).
-.venv/bin/agent-evals --model openai/gpt-5-mini --limit 0
+# Reuse previously built runtime images:
+.venv/bin/agent-evals --agents python --limit 1 \
+  --task-args '{"image_name_template":"coding-agent-evals/{id}:cli"}'
 
-# Prepare reproducible selection without running models.
-.venv/bin/agent-evals --model openai/gpt-5-mini --prepare-only
-
-# Select individual implementations or change limits.
-.venv/bin/agent-evals --model anthropic/claude-sonnet-4-5 \
-  --agents python langgraph --limit 3 --max-steps 60
+# Prepare dataset selection/configuration without launching agents:
+.venv/bin/agent-evals --limit 20 --prepare-only
 ```
 
-SWE-bench uses official x86_64 Docker images and upstream hidden tests/scoring.
-Each sample and agent gets a fresh container. Image downloads require network
-access and can consume substantial disk space. The task containers have no
-internet by default. Dataset revision, benchmark metadata, exact IDs, image names,
-package versions, limits, and the command are recorded in the run manifest.
+## Drop in another CLI
 
-## Results
+Create a JSON file, for example `my-agents.json`:
 
-`results/` is gitignored so logs and machine-specific metadata stay local.
-Environment files and their copies are also ignored; `.env.example` remains
-available as a template to commit.
+```json
+{
+  "agents": [{
+    "name": "my-agent",
+    "command": ["/opt/my-agent", "--task-file", "{prompt_file}"],
+    "cwd": "/testbed",
+    "model_bridge": true
+  }]
+}
+```
 
-Every run creates `results/<UTC timestamp>/` containing:
+Then run:
 
-- `manifest.json`: configuration, sample selection, per-agent state, and failures.
-- `requirements-freeze.txt`: complete dependency versions for that run.
-- `<agent>/*.eval`: native Inspect logs, including conversations, tool calls,
-  model usage, scorer results and generated patches in score metadata.
-- `summary.json` and `summary.csv`: status, scored/error counts, reached limits, upstream metrics
-  and log locations. A missing score is not a measured failure rate.
+```bash
+.venv/bin/agent-evals --agents-config my-agents.json --limit 20
+```
+
+The executable and its runtime must exist inside the benchmark images. Use
+`files` to upload specific binaries/scripts, supply compatible prebuilt images
+through the benchmark's `image_name_template`, or build a custom layer using
+`--build-agent-images --agent-dockerfile path/to/Dockerfile`. Custom Dockerfiles
+receive the selected upstream image through `ARG BENCHMARK_IMAGE`.
+Upload source paths are relative to the profile JSON file. Commands are argv
+arrays, not interpolated shell strings. To intentionally run a shell script,
+use `["sh", "-c", "..."]`.
+
+[configs/agents.json](configs/agents.json) contains the single Codex launch profile:
+`bash agents/codex_agent.sh`, with stdin input and a Responses API provider
+configured through environment variables. The default runtime image includes
+the supplied Linux Codex binary, its available companion executables, ripgrep,
+and Codex-backed `apply_patch`. The image build verifies an actual patch and
+search through a login shell. Its
+approval/sandbox bypass is intended only for execution inside the task container.
+The default `codex` profile uses the bash script in `agents/`.
+
+## Results and additional benchmarks
+
+`results/`, `.env`, and environment-file copies are gitignored. Only the generic
+`.env.example` template is intended for committing. Each run saves:
+
+- `manifest.json`: CLI profiles, selection, model settings, limits, and run state.
+- `<agent>/*.eval`: native Inspect model traces, usage and scorer results.
+- `<agent>/cli/`: stdout, stderr and exit status for normally completed processes.
+- `summary.json`, `summary.csv`, and a host dependency snapshot.
+
+The bridge records model traffic; arbitrary tools executed inside an external
+CLI are not automatically Inspect tool events. The agent can log its own tool
+activity to stdout/stderr, as the examples do. Forced termination may leave only
+the native model trace rather than final CLI output artifacts.
 
 ```bash
 .venv/bin/inspect view --log-dir results
-```
-
-After a run completes, export a readable report, per-instance JSON/CSV, and the
-generated patches:
-
-```bash
 .venv/bin/python -m agent_evals.report results/<run-directory>
 ```
 
-Use a new `--output` directory for each run. Existing results are never overwritten.
-The CLI records startup failures as well as native evaluation errors. An interrupted
-process can leave a `running` manifest; native Inspect logs retain completed samples.
+The export command produces per-instance CSV/JSON and generated patches. Earlier
+in-process prototype results remain historical; they are not scores for these
+new CLI implementations.
 
-## Add benchmarks
-
-```bash
-.venv/bin/agent-evals --model openai/gpt-5-mini \
-  --benchmark swe_bench_verified_mini --limit 3
-
-.venv/bin/agent-evals --model openai/gpt-5-mini \
-  --benchmark inspect_evals.some_benchmark:task_factory \
-  --task-args '{"parameter": "value"}' --limit 3
-```
-
-The latter is a placeholder for any real exported `inspect_evals` task factory;
-install its optional dependencies first. You can also register aliases in
-`agent_evals/runner.py`. The upstream task retains its dataset, setup, sandbox,
-and scorer; only its solver is replaced. Check compatibility: these coding agents
-expect a repository sandbox and direct file modifications. Benchmarks expecting
-only a textual function or final-answer format may need an additional adapter.
+Use `--benchmark module:factory --task-args '{...}'` for other `inspect_evals`
+tasks, installing their extras first. The task retains its setup, dataset,
+sandbox and scorer. A repository-editing CLI needs a benchmark that supplies an
+appropriate filesystem environment and grades file changes.
 
 ## Validation
 
 ```bash
 .venv/bin/pytest -q
+RUN_DOCKER_TESTS=1 .venv/bin/pytest -q tests/test_cli_docker.py
 ```
 
-Tests exercise all four orchestration paths, actual Monty execution and host
-callbacks, protection against passing reference patches into prompts, step
-exhaustion, sample selection, and preservation of upstream SWE-bench components.
-Scripted model tests validate wiring; they are never benchmark measurements.
+Docker tests require the `astropy__astropy-12907` example runtime image; build it
+with `--agents python --limit 1 --build-agent-images --prepare-only` first. They
+use scripted model responses, not paid inference or benchmark performance claims.
+They test a non-Python shell agent, the independent Python CLI, bridged model
+usage, and enforcement of an Inspect token limit on an external process.
 
-To validate the real SWE-bench Docker environment and scorer without inference:
+Sources: [Inspect sandbox agent bridge](https://inspect.aisi.org.uk/agent-bridge.html),
+[Inspect Evals SWE-bench](https://github.com/UKGovernmentBEIS/inspect_evals/tree/main/src/inspect_evals/swe_bench).
+
+## Larger comparison
 
 ```bash
-.venv/bin/python -m agent_evals.diagnostics
+.venv/bin/agent-evals --agents codex python --limit 50 \
+  --token-limit 1000000 --max-steps 200 --time-limit 3600 \
+  --build-agent-images --max-samples 4 --output results/swe-bench-100
 ```
 
-This deliberately applies the upstream reference patch to one instance. Its
-`results/harness-diagnostic/diagnostic.json` and `.eval` log are explicitly marked
-as infrastructure diagnostics and excluded from the agent comparison.
+This selects 50 matched instances per agent (100 evaluations total). Token usage
+remains recorded even with the larger stopping budget. These remain capped runs;
+check reached limits when interpreting efficiency or success rates.
 
-Sources: [Inspect agents](https://inspect.aisi.org.uk/agents.html),
-[Inspect Evals SWE-bench](https://github.com/UKGovernmentBEIS/inspect_evals/tree/main/src/inspect_evals/swe_bench),
-[Monty Python API](https://pydantic.dev/docs/monty/quickstart/python/).
+For all 500 SWE-bench Verified instances with both agents (1,000 evaluations):
+
+```bash
+.venv/bin/agent-evals --agents codex python --limit 0 \
+  --build-agent-images --batch-size 4 --max-samples 4 --parallel-agents \
+  --token-limit 1000000 --max-steps 200 --time-limit 3600 \
+  --output results/swe-bench-full
+```

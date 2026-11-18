@@ -1,75 +1,95 @@
-"""Integration tests use a scripted model, never count as benchmark results."""
+"""Independent agent processes tested against a tiny scripted model HTTP server."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
-from inspect_ai import Task, eval
-from inspect_ai.dataset import Sample
-from inspect_ai.model import ChatMessageAssistant, ModelOutput, get_model
-from inspect_ai.scorer import match
-from inspect_ai.tool import ToolCall, tool
 
-import agent_evals.agents as agents
+SCRIPTS = Path(__file__).resolve().parents[1] / "agents"
 
 
-@tool
-def echo():
-    async def execute(text: str) -> str:
-        """Echo text.
+@pytest.fixture
+def model_server():
+    requests = []
 
-        Args:
-            text: The text to return.
-        """
-        return text
-    return execute
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(payload)
+            if len(requests) == 1:
+                output = [{"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                           "name": "run_command", "status": "completed",
+                           "arguments": json.dumps({"command": "printf 'fixed\\n' > solution.txt"})}]
+            else:
+                output = [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                           "content": [{"type": "output_text", "text": "done", "annotations": []}]}]
+            response = {"id": f"resp_{len(requests)}", "object": "response", "created_at": 0,
+                        "status": "completed", "model": "test-model", "output": output,
+                        "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+                        "parallel_tool_calls": False, "tool_choice": "auto", "tools": []}
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
+        def log_message(self, *args):
+            pass
 
-def output_call(name, arguments):
-    return ModelOutput.from_message(
-        message=ChatMessageAssistant(content="", tool_calls=[ToolCall(id="call1", function=name, arguments=arguments)]),
-    )
-
-
-@pytest.mark.parametrize("name", agents.AGENTS)
-def test_agent_executes_tools_and_finishes(name, monkeypatch, tmp_path):
-    monkeypatch.setattr(agents, "coding_tools", lambda timeout: [echo()])
-    model = get_model("mockllm/model", custom_outputs=[
-        output_call("echo", {"text": "tool result"}),
-        ModelOutput.from_content(model="mockllm", content="done"),
-    ])
-    task = Task(dataset=[Sample(input="Complete the task", target="done", metadata={"patch": "SECRET_REFERENCE"})], scorer=match())
-    logs = eval(task, solver=agents.AGENTS[name](), model=model, log_dir=str(tmp_path), display="none")
-    assert logs[0].status == "success", logs[0].error
-    sample = logs[0].samples[0]
-    assert sample.scores["match"].value == "C"
-    assert any(m.role == "tool" and m.text == "tool result" for m in sample.messages)
-    assert not any("SECRET_REFERENCE" in m.text for m in sample.messages)
-
-
-async def test_monty_calls_async_host_function(monkeypatch):
-    calls = []
-    async def fake_bash(command):
-        calls.append(command)
-        return "container:" + command
-    monkeypatch.setattr(agents, "bash", lambda timeout: fake_bash)
-    tool_fn = agents.run_monty()
-    result = await tool_fn("results = []\nfor name in ['a', 'b']:\n    results.append(await bash('cat ' + name))\nresults")
-    assert calls == ["cat a", "cat b"]
-    assert "container:cat a" in result
-    assert "container:cat b" in result
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    server.shutdown()
+    server.server_close()
+    thread.join()
 
 
-async def test_monty_disallows_direct_host_filesystem():
-    from inspect_ai.tool import ToolError
-    with pytest.raises(ToolError):
-        await agents.run_monty()("open('/etc/passwd').read()")
+@pytest.mark.parametrize("name", ["python"])
+def test_standalone_agent_edits_files_without_eval_wrapper(name, model_server, tmp_path):
+    url, requests = model_server
+    # -S proves the Python example runs with no site packages, including Inspect.
+    command = [sys.executable, *(["-S"] if name == "python" else []), str(SCRIPTS / f"{name}_agent.py"),
+               "--model", "test-model", "--base-url", url]
+    result = subprocess.run(command, input="Fix the repository", text=True,
+                            cwd=tmp_path, capture_output=True, timeout=90,
+                            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "OPENAI_API_KEY": "dummy"})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "done"
+    assert (tmp_path / "solution.txt").read_text() == "fixed\n"
+    assert len(requests) == 2
+    assert requests[0]["model"] == "test-model"
+    assert any(item.get("type") == "function_call_output" for item in requests[1]["input"])
 
 
-@pytest.mark.parametrize("name", ["python", "monty", "langgraph"])
-def test_step_exhaustion_is_error(name, monkeypatch, tmp_path):
-    monkeypatch.setattr(agents, "coding_tools", lambda timeout: [echo()])
-    model = get_model("mockllm/model", custom_outputs=lambda *args: output_call("echo", {"text": "keep going"}))
-    logs = eval(Task(dataset=[Sample(input="Loop")]), solver=agents.AGENTS[name](max_steps=1),
-                model=model, log_dir=str(tmp_path), display="none")
-    assert logs[0].samples[0].error is not None
-    assert "exhausted max_steps" in logs[0].samples[0].error.message
-    from agent_evals.runner import summarize
-    assert summarize(logs[0])["status"] == "error"
+@pytest.mark.parametrize("name", ["python"])
+def test_standalone_step_exhaustion_is_nonzero(name, model_server, tmp_path):
+    url, _ = model_server
+    result = subprocess.run([sys.executable, str(SCRIPTS / f"{name}_agent.py"),
+                             "--model", "test-model", "--base-url", url, "--max-steps", "1"],
+                            input="Fix the repository", text=True, cwd=tmp_path, capture_output=True,
+                            timeout=30, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)})
+    assert result.returncode != 0
+    assert "exhausted max_steps=1" in result.stderr
+
+
+def test_codex_script_forwards_stdin_and_exec_flags(tmp_path):
+    binary = tmp_path / "codex"
+    binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\ncat\n")
+    binary.chmod(0o755)
+    env = {"PATH": str(tmp_path) + ":" + os.environ["PATH"],
+           "CAPTURE": str(tmp_path / "args"), "CODEX_HOME": str(tmp_path / "home"),
+           "OPENAI_BASE_URL": "http://127.0.0.1:13131/v1", "OPENAI_API_KEY": "unused", "OPENAI_MODEL": "test-model"}
+    result = subprocess.run(["bash", str(SCRIPTS / "codex_agent.sh")], input="public issue", text=True,
+                            capture_output=True, env=env, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "public issue"
+    arguments = (tmp_path / "args").read_text()
+    assert "exec" in arguments and "--ephemeral" in arguments
+    assert "http://127.0.0.1:13131/v1" in arguments

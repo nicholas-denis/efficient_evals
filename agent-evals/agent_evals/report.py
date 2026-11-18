@@ -20,6 +20,7 @@ def export(directory: Path) -> None:
     rows = []
     agent_rows = []
     for agent in manifest["config"]["agents"]:
+        observable = manifest.get("cli_agents", {}).get(agent, {}).get("model_bridge", True)
         logs = [read_eval_log(path) for path in sorted((directory / agent).glob("*.eval"))]
         if not logs:
             continue
@@ -58,7 +59,8 @@ def export(directory: Path) -> None:
                     "error": sample.error.message if sample.error else "",
                     "limit_type": sample.limit.type if sample.limit else "",
                     "turns": sample.turn_count,
-                    "total_tokens": sum(usage.total_tokens for usage in sample.model_usage.values()),
+                    "total_tokens": sum(usage.total_tokens for usage in sample.model_usage.values()) if observable else None,
+                    "model_usage_observable": observable,
                     "seconds": sample.total_time,
                     "tool_calls": json.dumps(dict(calls)),
                     "patch_files": json.dumps(patches),
@@ -87,9 +89,12 @@ def export(directory: Path) -> None:
         f"Each agent had {manifest['config']['token_limit']:,} cumulative tokens (including cached",
         f"input), {manifest['config']['max_steps']} model turns, and {manifest['config']['time_limit']:,} seconds per sample. A reached limit is recorded",
         "separately from errors; the upstream scorer grades the patch available at termination.",
+        "Token and model-call budgets apply to bridged requests. For opaque CLIs,",
+        "internal model usage is unobserved and these model budgets cannot be enforced.",
         "", "See `samples.csv` for per-instance scores, limits, tool calls, usage and patch paths.",
         "Generated patches are exported under `patches/`. Native `.eval` logs contain",
-        "the complete conversation, tool traces and upstream grading explanations.", "",
+        "model traffic and upstream grading explanations. External CLI tool activity",
+        "is available only when the CLI logs it; opaque CLI token usage is left blank.", "",
     ])
     (directory / "report.md").write_text("\n".join(lines))
     print(f"Exported {len(rows)} sample records to {directory}")

@@ -64,7 +64,11 @@ async def probe(args) -> int:
 
 def main() -> None:
     load_dotenv()
-    raise SystemExit(asyncio.run(probe(parser().parse_args())))
+    options = parser()
+    args = options.parse_args()
+    if not args.model:
+        options.error("a model probe requires --model or INSPECT_EVAL_MODEL")
+    raise SystemExit(asyncio.run(probe(args)))
 
 
 if __name__ == "__main__":
