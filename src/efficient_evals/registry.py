@@ -16,8 +16,11 @@ from typing import Any
 from efficient_evals.estimate.base import Estimator
 from efficient_evals.estimate.mean import Mean
 from efficient_evals.estimate.srs import SRSMean
+from efficient_evals.estimate.weighted import WeightedMean
 from efficient_evals.method import Method
+from efficient_evals.select.anchors import AnchorPointsOriginal, AnchorPointsScoreVector
 from efficient_evals.select.base import Selector
+from efficient_evals.select.bestrand import BestRand
 from efficient_evals.select.fixed import Custom, FixedIds
 from efficient_evals.select.srs import SRS
 
@@ -66,5 +69,9 @@ def build_method(config: Mapping[str, Any]) -> Method:
 register_selector("ids", FixedIds)
 register_selector("custom", _custom)
 register_selector("srs", SRS)
+register_selector("bestrand", BestRand)
+register_selector("anchor_points_original", AnchorPointsOriginal)
+register_selector("anchor_points_score_vector", AnchorPointsScoreVector)
 register_estimator("mean", Mean)
 register_estimator("srs_mean", SRSMean)
+register_estimator("weighted_mean", WeightedMean)

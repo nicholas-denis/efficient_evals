@@ -15,8 +15,12 @@ from efficient_evals.select.base import Selection
 if TYPE_CHECKING:
     from efficient_evals.data.matrix import ScoreMatrix
 
-IntervalKind = Literal["design", "model", "none"]
+IntervalKind = Literal["design", "model", "assumed", "none"]
 FloatArray = npt.NDArray[np.float64]
+
+# Scores computed as averages can leave [0, 1] by rounding (1.0000000000000004 occurs in real
+# data). Anything within this distance of the range is accepted as it is.
+SCORE_TOLERANCE = 1e-9
 
 
 class ScoreTypeError(ValueError):
@@ -28,9 +32,11 @@ class Result:
     """An estimate of a system's mean score over the whole frame.
 
     interval_kind says what the interval rests on:
-      design  valid over the random choice of items, with no modelling assumptions
-      model   valid only if a fitted model is right
-      none    no interval
+      design   valid over the random choice of items, with no modelling assumptions
+      model    valid only if a fitted model is right
+      assumed  computed as if the items were a simple random sample when they were not;
+               nothing guarantees its coverage
+      none     no interval
     """
 
     estimate: float
@@ -179,7 +185,7 @@ def check_score_matrix(scores: npt.ArrayLike, selection: Selection) -> FloatArra
         raise ValueError(f"expected {selection.n} scores per system, got shape {values.shape}")
     if not np.isfinite(values).all():
         raise ValueError("a chosen item has no score; fill or rerun it before estimating")
-    if values.size and (values.min() < 0 or values.max() > 1):
+    if values.size and (values.min() < -SCORE_TOLERANCE or values.max() > 1 + SCORE_TOLERANCE):
         raise ValueError("scores must lie in [0, 1]")
     return values
 

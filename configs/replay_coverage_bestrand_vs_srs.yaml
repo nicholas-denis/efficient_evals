@@ -1,0 +1,55 @@
+# What happens if a BestRand subset is treated as a simple random sample when building a
+# confidence interval? This study answers it, and reports/bestrand_coverage/index.html is built
+# from its output.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_coverage_bestrand_vs_srs.yaml
+#     uv run --no-sync python scripts/report_bestrand_coverage.py
+#
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+
+tasks:
+  - {task: mmlu, context: {harness: open-llm-leaderboard-v1}}
+  - {task: hellaswag, context: {harness: open-llm-leaderboard-v1}}
+  - {task: arc_challenge, context: {harness: open-llm-leaderboard-v1}}
+  - {task: winogrande, context: {harness: open-llm-leaderboard-v1}}
+  - {task: gsm8k, context: {harness: open-llm-leaderboard-v1}}
+  - {task: truthfulqa, context: {harness: open-llm-leaderboard-v1}}
+  - {task: mmlu_pro, context: {harness: open-llm-leaderboard-v2}}
+  - {task: bbh, context: {harness: open-llm-leaderboard-v2}}
+  - {task: gpqa, context: {harness: open-llm-leaderboard-v2}}
+  - {task: math_level5, context: {harness: open-llm-leaderboard-v2}}
+  - {task: musr, context: {harness: open-llm-leaderboard-v2}}
+  - {task: mmlu_pro, context: {harness: helm-capabilities}}
+  - {task: gpqa, context: {harness: helm-capabilities}}
+  - {task: ifeval, context: {harness: helm-capabilities}}
+  - {task: omni_math, context: {harness: helm-capabilities}}
+  - {task: wildbench, context: {harness: helm-capabilities}}
+
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 400}
+budgets: [25, 50, 100, 200, 500]
+replications: 1000
+level: 0.95
+seed: 0
+
+# All three methods estimate a system's score by the plain mean of its scores on the chosen
+# items, and report the standard error a simple random sample would have. For srs that is
+# correct. For the two bestrand methods `assume_srs: true` applies the same formulas to items
+# that were NOT drawn as a simple random sample; their intervals are labelled "assumed".
+#
+# Only the t interval is computed during the run. Every replication is saved, and the report
+# rebuilds the z, exact and Wilson intervals, at any confidence level, from the saved files.
+methods:
+  - name: srs
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-5
+    selectors: [{kind: bestrand, probes: 5, probe_choice: score, pool_multiplier: 4, candidates: 128}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: bestrand-50
+    selectors: [{kind: bestrand, probes: 50, probe_choice: score, pool_multiplier: 4, candidates: 128}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+
+output: reports/coverage_bestrand_vs_srs.csv
+save_replications: data/replays/coverage_bestrand_vs_srs

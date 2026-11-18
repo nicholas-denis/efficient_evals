@@ -42,7 +42,7 @@ def main() -> None:
     }
     if overrides:
         config = config.model_copy(update=overrides)
-    results = run_study(config, progress=print)
+    results = run_study(config, progress=lambda line: print(line, flush=True))
     print(f"done: {len(results)} tasks in {sum(r.seconds for r in results):.0f} s")
 
 

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -13,6 +13,7 @@ from .frame import ItemFrame
 from .result_cache import ResultCache, SystemKey
 
 FloatArray = npt.NDArray[np.float64]
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class ScoreMatrix:
     scores: npt.NDArray[Any]
     mask: npt.NDArray[np.bool_] | None = None
     _row: dict[SystemKey, int] = field(init=False, repr=False, compare=False)
+    _memo: dict[Hashable, Any] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.scores.shape != (len(self.systems), self.frame.N):
@@ -41,6 +43,7 @@ class ScoreMatrix:
         if len(row) != len(self.systems):
             raise ValueError("systems must be unique")
         object.__setattr__(self, "_row", row)
+        object.__setattr__(self, "_memo", {})
 
     @property
     def n_systems(self) -> int:
@@ -57,13 +60,33 @@ class ScoreMatrix:
             raise KeyError(f"system {ex.args[0]!r} is not in the matrix") from None
 
     def truth(self) -> FloatArray:
-        """Each system's mean score over the items it was observed on (all items if complete)."""
+        """Each system's mean score over the items it was observed on (all items if complete).
+
+        Computed once and kept; the returned array is read-only.
+        """
+        return self.cached("truth", self._row_means)
+
+    def _row_means(self) -> FloatArray:
         if self.mask is None:
-            return np.asarray(self.scores.mean(axis=1, dtype=np.float64))
-        counts = self.mask.sum(axis=1)
-        totals = np.where(self.mask, self.scores, 0).sum(axis=1, dtype=np.float64)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.asarray(totals / counts, dtype=np.float64)
+            means = np.asarray(self.scores.mean(axis=1, dtype=np.float64))
+        else:
+            counts = self.mask.sum(axis=1)
+            totals = np.where(self.mask, self.scores, 0).sum(axis=1, dtype=np.float64)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                means = np.asarray(totals / counts, dtype=np.float64)
+        means.setflags(write=False)
+        return means
+
+    def cached(self, key: Hashable, compute: Callable[[], T]) -> T:
+        """Compute something that depends only on this matrix once, and keep it.
+
+        The matrix never changes, so anything derived from it can be reused. Selectors use this
+        for work that would otherwise be repeated in every replication of a replay.
+        """
+        if key not in self._memo:
+            self._memo[key] = compute()
+        value: T = self._memo[key]
+        return value
 
     def values(
         self, item_ids: Sequence[str], systems: Sequence[SystemKey] | None = None

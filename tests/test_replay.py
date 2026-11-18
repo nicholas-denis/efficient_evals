@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from efficient_evals import Method
 from efficient_evals.data import ItemFrame, ScoreMatrix, SystemKey, simulate_irt
@@ -143,6 +144,7 @@ def test_summarise_matches_hand_computation() -> None:
         truth=np.array([0.5, 0.7, 0.9]),
         item_variance=variance,
         error=error,
+        se=None,
         covered=covered,
         width=width,
         interval_kind="design",
@@ -155,18 +157,46 @@ def test_summarise_matches_hand_computation() -> None:
     assert row.bias == pytest.approx(0.05, abs=1e-6)
     assert row.bias_se == pytest.approx(per_rep_bias.std(ddof=1) / math.sqrt(2), abs=1e-6)
     assert row.mae == pytest.approx(0.15, abs=1e-6)
+    per_rep_mae = [(0.1 + 0.1 + 0.3) / 3, (0.0 + 0.2 + 0.2) / 3]
+    assert row.mae_p95 == pytest.approx(np.percentile(per_rep_mae, 95), abs=1e-6)
     mse = (0.01 + 0.01 + 0.09 + 0.0 + 0.04 + 0.04) / 6
     assert row.rmse == pytest.approx(math.sqrt(mse), abs=1e-6)
     srs_var = ((1 - 10 / 100) * variance / 10).mean()
     assert row.srs_rmse == pytest.approx(math.sqrt(srs_var))
     assert row.efficiency == pytest.approx(srs_var / mse, rel=1e-5)
     assert row.coverage == pytest.approx(4 / 6) and row.width == pytest.approx(0.4)
+    # ranking: estimates are truth + error; Kendall's tau per replication, then the mean
+    truth = np.array([0.5, 0.7, 0.9])
+    taus = [stats.kendalltau(truth, truth + e).statistic for e in error[0].astype(float)]
+    assert row.tau == pytest.approx(np.mean(taus)) and -1 <= row.tau <= 1
+    assert row.tau_se == pytest.approx(np.std(taus, ddof=1) / math.sqrt(2))
     assert row.coverage_p05 == pytest.approx(np.percentile([1.0, 0.5, 0.5], 5))
     assert (row.n, row.targets, row.replications) == (10, 3, 2)
     assert len(format_summary([row]).splitlines()) == 2
 
 
 # ---------------------------------------------------------------- statistics of SRS
+
+
+def test_tail_error_reflects_unlucky_replications() -> None:
+    """mae_p95 is the error across targets in a bad draw: above the mean, below the worst."""
+    out = replay(SRS_T, SIM, [30], replications=200, seed=4)
+    (row,) = summarise(out)
+    per_rep = np.abs(out.error[0].astype(np.float64)).mean(axis=1)
+    assert row.mae < row.mae_p95 < per_rep.max()
+    assert row.mae_p95 == pytest.approx(np.percentile(per_rep, 95))
+    assert "MAE p95" in format_summary([row])
+
+
+def test_rank_agreement_improves_with_the_budget_and_handles_ties() -> None:
+    rows = summarise(replay(SRS_T, SIM, [10, 100, 400], replications=60, seed=5))
+    assert 0 < rows[0].tau < rows[1].tau < rows[2].tau
+    assert rows[2].tau == pytest.approx(1.0) and rows[2].tau_se == pytest.approx(0.0, abs=1e-12)
+    assert "tau" in format_summary(rows)
+    # every system gets the same estimate: no ranking, counted as 0
+    flat = ScoreMatrix(SIM.systems, SIM.frame, np.ones_like(SIM.scores))
+    constant = replay(Method("m", (SRS(),), Mean()), flat, [10], replications=3)
+    assert summarise(constant)[0].tau == 0.0
 
 
 def test_srs_is_unbiased_and_matches_the_theoretical_error() -> None:
