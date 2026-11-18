@@ -24,6 +24,17 @@ Tasks can also be grouped into suites, for methods that learn across tasks:
 A suite is replayed on the systems that have results on all of its tasks. Results are still
 reported task by task: every row of the output is one task, one method and one budget.
 
+A study can also replay methods on benchmarks that were run here (scripts/run.py):
+
+    definitions: configs/benchmarks.yaml
+    benchmarks: [mmlu_pro, gsm8k]
+    history_strict: false
+
+The targets are then the models with full results under the benchmark's own definition. With
+`history_strict: false` the history is the benchmark's borrowed history (results measured
+under another definition) and every such model is a target; with `true` those models are
+themselves split into history and targets.
+
 Every choice that affects a number is in the config, so a config plus the cache reproduces
 the results exactly.
 """
@@ -44,14 +55,31 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from efficient_evals.data.cache_keys import scope_hash
+from efficient_evals.data.frame import ItemFrame
 from efficient_evals.data.matrix import load_scores
 from efficient_evals.data.result_cache import ResultCache
 from efficient_evals.data.splits import split_systems
 from efficient_evals.data.suite import Suite
 from efficient_evals.estimate.base import ItemWeightsError, ScoreTypeError
 from efficient_evals.registry import build_method
+from efficient_evals.run.config import load_definitions
+from efficient_evals.run.history import (
+    borrowed_history,
+    borrowed_items,
+    mixed_history,
+    resolve_cached_context,
+    same_definition_history,
+)
 
-from .replay import BudgetSummary, ReplayResult, format_summary, replay, replay_suite, summarise
+from .replay import (
+    BudgetSummary,
+    ReplayResult,
+    combine_targets,
+    format_summary,
+    replay,
+    replay_suite,
+    summarise,
+)
 
 
 class _Strict(BaseModel):
@@ -114,6 +142,20 @@ class StudyConfig(_Strict):
     cache_dir: str = "data/cache"
     tasks: list[TaskSpec] = Field(default_factory=list)  # each replayed on its own
     suites: list[SuiteSpec] = Field(default_factory=list)  # tasks replayed together
+    # benchmarks run here through Inspect, by name from the `definitions` file. Targets are
+    # the models with full results under the benchmark's own definition
+    benchmarks: list[str] = Field(default_factory=list)
+    definitions: str = "configs/benchmarks.yaml"
+    # for `benchmarks`: false takes the history from the benchmark's `borrowed_history` and
+    # makes every model with full results a target; true splits those models themselves
+    history_strict: bool = True
+    # for `benchmarks`, with leave_one_out: stack the borrowed history with the other models
+    # run here (see efficient_evals.run.history)
+    history_mix: bool = False
+    # for `benchmarks`: each model with full results is the target in turn, and the history
+    # is built without it. Without this, a study has no models of its own left for history
+    # unless it splits them (history_strict: true)
+    leave_one_out: bool = False
     split: SplitSpec = Field(default_factory=SplitSpec)
     # items per system: whole numbers are counts, numbers with a decimal point are shares of the task
     budgets: list[int | float] = Field(min_length=1)
@@ -133,8 +175,13 @@ class StudyConfig(_Strict):
                 raise ValueError(f"a budget given as a share must lie in (0, 1], got {budget}")
             if not isinstance(budget, float) and budget < 1:
                 raise ValueError(f"a budget given as a count must be at least 1, got {budget}")
-        if not self.tasks and not self.suites:
-            raise ValueError("a study needs at least one task or one suite")
+        if self.history_mix and (self.history_strict or not self.leave_one_out):
+            raise ValueError(
+                "history_mix needs history_strict: false and leave_one_out: true: without "
+                "leave-one-out every model run here is a target and none is left to mix in"
+            )
+        if not self.tasks and not self.suites and not self.benchmarks:
+            raise ValueError("a study needs at least one task, suite or benchmark")
         suite_names = [suite.name for suite in self.suites]
         if len(set(suite_names)) != len(suite_names):
             raise ValueError(f"suite names must be unique, got {suite_names}")
@@ -264,6 +311,9 @@ def run_study(
         for suite_spec in config.suites:
             results.extend(_run_suite(config, store, suite_spec, saved, say))
             _write_outputs(config, results, saved)
+        for name in config.benchmarks:
+            results.append(_run_benchmark(config, store, name, saved, say))
+            _write_outputs(config, results, saved)
     finally:
         if own_cache:
             store.close()
@@ -378,6 +428,196 @@ def _run_task(
         task=spec.task,
         context=context,
         items=scores.frame.N,
+        history=history.n_systems,
+        targets=targets.n_systems,
+        target_scores=(float(truth.min()), float(truth.max())),
+        summaries=tuple(summaries),
+        skipped=skipped,
+        seconds=time.perf_counter() - started,
+    )
+
+
+def _run_benchmark(
+    config: StudyConfig,
+    store: ResultCache,
+    name: str,
+    saved: list[dict[str, Any]],
+    say: Callable[[str], None],
+) -> TaskResult:
+    """Replay every method on a benchmark that was run here, with its own models as targets."""
+    started = time.perf_counter()
+    specs = load_definitions(config.definitions)
+    if name not in specs:
+        raise ValueError(f"benchmark '{name}' is not defined in {config.definitions}")
+    spec = specs[name]
+    context = (
+        spec.run_context()
+        if spec.runnable
+        else resolve_cached_context(store, spec.task, spec.context)
+    )
+    listing = (
+        Path(config.cache_dir)
+        / "frames"
+        / f"{spec.task}-{scope_hash(spec.task, context)[:12]}.json"
+    )
+    if spec.runnable and not listing.exists():
+        raise ValueError(
+            f"benchmark '{name}' has not been run under this definition yet; run models on "
+            "every item first (scripts/run.py with no method)"
+        )
+    all_items = (
+        list(json.loads(listing.read_text(encoding="utf-8"))["item_ids"])
+        if spec.runnable
+        else store.items(spec.task, context)
+    )
+    items = all_items
+    if spec.frame == "borrowed":
+        _, _, mapping = borrowed_items(store, spec, all_items)
+        items = [item for item in all_items if item in mapping]
+    frame = ItemFrame.of(items)
+    own = same_definition_history(store, spec.task, context, frame)
+    if own is None:
+        raise ValueError(
+            f"no model has full results on '{name}' under this definition; run models on every "
+            "item first (scripts/run.py with no method)"
+        )
+
+    def history_without(left_out: Sequence[Any]) -> tuple[Any, str]:
+        """The history for targets `left_out`, which are never part of it, and its description."""
+        if config.history_strict:
+            rest = same_definition_history(store, spec.task, context, frame, exclude=left_out)
+            if rest is None:
+                raise ValueError(f"no other model has full results on '{name}' to learn from")
+            return rest, "same definition"
+        assert spec.borrowed_history is not None or not spec.runnable
+        told = (
+            json.dumps(spec.borrowed_history.context, sort_keys=True)
+            if spec.borrowed_history
+            else ""
+        )
+        if config.history_mix:
+            stacked, n_own, n_borrowed = mixed_history(
+                store, spec, context, frame, all_items, exclude=left_out
+            )
+            return stacked, f"mixed: {n_own} run here + {n_borrowed} borrowed {told}"
+        return borrowed_history(
+            store, spec, frame, all_items, exclude=left_out
+        ), f"borrowed: {told}"
+
+    # one (targets, history) pair, or one per target when each is left out in turn
+    pairs: list[tuple[Any, Any]]
+    if config.leave_one_out:
+        chosen = own.systems[: config.split.max_targets]
+        if len(chosen) < 2 and config.history_strict:
+            raise ValueError(
+                f"leave-one-out on '{name}' needs at least two models with full results"
+            )
+        pairs, source = [], ""
+        for system in chosen:
+            history, source = history_without([system])
+            pairs.append((own.subset(systems=[system]), history))
+        targets = own.subset(systems=chosen)
+        source = f"leave-one-out; {source}"
+    elif config.history_strict:
+        if own.n_systems < 2:
+            raise ValueError(
+                f"only {own.n_systems} model has full results on '{name}'; with history_strict "
+                "true the study needs several to split into history and targets"
+            )
+        split = split_systems(
+            own.systems,
+            kind=config.split.kind,
+            targets=config.split.targets,
+            seed=config.split.seed,
+            meta=store.system_meta(),
+            truth=own.truth(),
+        )
+        targets = own.subset(systems=split.targets[: config.split.max_targets])
+        pairs, source = [(targets, own.subset(systems=split.history))], "same definition"
+    else:
+        targets = own.subset(systems=own.systems[: config.split.max_targets])
+        history, source = history_without(targets.systems)
+        pairs = [(targets, history)]
+    history = pairs[0][1]
+    truth = targets.truth()
+    say(
+        f"{name}: {frame.N:,d} items, {targets.n_systems:,d} target systems "
+        f"({', '.join(s.model for s in targets.systems[:4])}), {history.n_systems:,d} history "
+        f"systems ({source})"
+    )
+
+    skipped = {
+        f"budget {n}": f"the benchmark has only {frame.N} items"
+        for n in config.budgets
+        if not isinstance(n, float) and n > frame.N
+    }
+    budgets = resolve_budgets(config.budgets, frame.N)
+    summaries: list[BudgetSummary] = []
+    for entry in config.methods if budgets else []:
+        method_config, own_replications = split_method(entry)
+        method = build_method(method_config)
+        replications = own_replications or config.replications
+        file = f"{name}-{scope_hash(spec.task, context)[:8]}-{method.name}.npz"
+        signature = {  # everything that determines the numbers of this replay
+            "benchmark": name,
+            "task": spec.task,
+            "context": context,
+            "history": [source, history.n_systems],
+            "method": method_config,
+            "split": config.split.model_dump() if config.history_strict else None,
+            "leave_one_out": config.leave_one_out,
+            "targets": [[s.provider, s.model] for s in targets.systems],
+            "items": frame.frame_hash,
+            "budgets": budgets,
+            "replications": replications,
+            "seed": config.seed,
+            "level": config.level,
+        }
+        outcome = _saved_replay(config.save_replications, file, signature)
+        if outcome is not None:
+            say(f"  {method.name}: reusing saved replications")
+        else:
+            try:
+                outcome = combine_targets(
+                    [
+                        replay(
+                            method,
+                            some_targets,
+                            budgets,
+                            history=their_history,
+                            replications=replications,
+                            seed=config.seed,
+                            level=config.level,
+                        )
+                        for some_targets, their_history in pairs
+                    ]
+                )
+            except (ScoreTypeError, ItemWeightsError) as problem:
+                skipped[method.name] = str(problem)
+                say(f"  {method.name}: skipped ({problem})")
+                continue
+            _store_replay(config.save_replications, file, signature, outcome)
+        if config.save_replications:
+            saved.append(
+                {
+                    "file": file,
+                    "task": name,
+                    "context": context,
+                    "method": method.name,
+                    "method_config": method_config,
+                    "items": frame.N,
+                    "history": history.n_systems,
+                    "history_source": source,
+                    "targets": targets.n_systems,
+                }
+            )
+        rows = summarise(outcome)
+        summaries.extend(rows)
+        say(format_summary(rows))
+    return TaskResult(
+        task=name,
+        context=context,
+        items=frame.N,
         history=history.n_systems,
         targets=targets.n_systems,
         target_scores=(float(truth.min()), float(truth.max())),

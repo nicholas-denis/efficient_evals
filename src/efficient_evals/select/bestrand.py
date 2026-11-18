@@ -19,13 +19,14 @@ with the same random streams they select the same items (see tests/test_bestrand
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import numpy.typing as npt
 
+from efficient_evals.data.focus import Focus
 from efficient_evals.data.frame import ItemFrame
 
 from .base import Part
@@ -134,7 +135,11 @@ def best_of_candidates(
 
 
 def choose_probes(
-    history: ScoreMatrix, probes: int | None, choice: ProbeChoice, rng: np.random.Generator
+    history: ScoreMatrix,
+    probes: int | None,
+    choice: ProbeChoice,
+    rng: np.random.Generator,
+    focus: Focus | None = None,
 ) -> IntArray:
     """Rows of the history systems to use as probes.
 
@@ -143,12 +148,20 @@ def choose_probes(
     rank    evenly spaced over the ranking by full-task score
     random  drawn at random with `rng`
     With `probes` None, or at least as large as the history, every history system is a probe.
+
+    With a `focus`, `choice` is not used: the probes are spaced over the ranking so that each
+    stands for an equal share of the focus weight, which puts most of them around the place
+    the focus names. With equal weights that is the same as "rank".
     """
     n_systems = history.n_systems
     if probes is None or probes >= n_systems:
         return np.arange(n_systems, dtype=np.intp)
     if probes < 1:
         raise ValueError("probes must be at least 1")
+    if focus is not None:
+        return history.cached(
+            ("bestrand-probes", probes, focus), lambda: _focused(history, probes, focus)
+        )
     if choice == "random":
         return np.sort(rng.choice(n_systems, probes, replace=False)).astype(np.intp)
     if choice not in ("score", "rank"):
@@ -157,6 +170,23 @@ def choose_probes(
     return history.cached(
         ("bestrand-probes", probes, choice), lambda: _spread(history, probes, choice)
     )
+
+
+def _focused(history: ScoreMatrix, probes: int, focus: Focus) -> IntArray:
+    """Probe rows at the middles of `probes` equal shares of the focus weight along the ranking."""
+    n_systems = history.n_systems
+    order = np.argsort(history.truth(), kind="stable")
+    weights = focus.weights_at(np.arange(n_systems) / max(n_systems - 1, 1))
+    reached = np.cumsum(weights) / weights.sum()
+    chosen: list[int] = []
+    free = np.ones(n_systems, dtype=bool)
+    for k in range(probes):
+        position = min(int(np.searchsorted(reached, (k + 0.5) / probes)), n_systems - 1)
+        while not free[position]:  # never the same system twice
+            position = position + 1 if position + 1 < n_systems else int(np.flatnonzero(free)[-1])
+        free[position] = False
+        chosen.append(int(order[position]))
+    return np.asarray(chosen, dtype=np.intp)
 
 
 def _spread(history: ScoreMatrix, probes: int, choice: ProbeChoice) -> IntArray:
@@ -186,6 +216,8 @@ class BestRand:
 
     probes           how many history systems to use as probes; None uses them all
     probe_choice     how the probes are picked from the history: "score", "rank" or "random"
+    focus            place the probes mostly around a place in the history's ranking, e.g.
+                     `{at: 0.95, width: 0.15, floor: 0.1}`; it replaces `probe_choice`
     pool_multiplier  the pool holds this many times n items (at most the whole frame)
     candidates       how many random subsets of the pool are compared
 
@@ -198,9 +230,11 @@ class BestRand:
     probe_choice: ProbeChoice = "score"
     pool_multiplier: int = 4
     candidates: int = 128
+    focus: Focus | Mapping[str, Any] | None = None
     needs_history: bool = True
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "focus", Focus.of(self.focus))
         if self.probe_choice not in ("score", "rank", "random"):
             raise ValueError(
                 f"unknown probe choice '{self.probe_choice}'; use 'score', 'rank' or 'random'"
@@ -232,7 +266,8 @@ class BestRand:
         if not 1 <= n <= len(columns):
             raise ValueError(f"cannot choose {n} items from a pool of {len(columns)}")
 
-        rows = choose_probes(history, self.probes, self.probe_choice, rng)
+        assert self.focus is None or isinstance(self.focus, Focus)
+        rows = choose_probes(history, self.probes, self.probe_choice, rng, self.focus)
         pool = columns[draw_pool(len(columns), n, rng, self.pool_multiplier)]
         pool_scores = np.asarray(history.scores[np.ix_(rows, pool)], dtype=np.float64)
         within, info = best_of_candidates(pool_scores, n, rng, self.candidates, labels=pool)

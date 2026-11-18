@@ -9,6 +9,7 @@ from typing import Any, TypeVar
 import numpy as np
 import numpy.typing as npt
 
+from .focus import Focus
 from .frame import ItemFrame
 from .result_cache import ResultCache, SystemKey
 from .weights import item_weights as weights_from
@@ -116,6 +117,20 @@ class ScoreMatrix:
         """What was attached or cached under `key`, or None."""
         return self._memo.get(key)
 
+    def prefer(self, systems: Sequence[SystemKey]) -> None:
+        """Mark systems that any draw of a subset of systems must include (see `draw_systems`).
+
+        A mixed history uses this for the few systems measured under the benchmark's own
+        definition, which would otherwise almost never be drawn from among thousands of others.
+        """
+        self.rows(systems)  # raises if one is not in the matrix
+        self._memo["preferred"] = tuple(systems)
+
+    @property
+    def preferred(self) -> tuple[SystemKey, ...]:
+        found: tuple[SystemKey, ...] = self._memo.get("preferred", ())
+        return found
+
     def values(
         self, item_ids: Sequence[str], systems: Sequence[SystemKey] | None = None
     ) -> FloatArray:
@@ -143,6 +158,39 @@ class ScoreMatrix:
             np.ascontiguousarray(self.scores[grid]),
             None if self.mask is None else np.ascontiguousarray(self.mask[grid]),
         )
+
+
+def draw_systems(
+    matrix: ScoreMatrix,
+    k: int | None,
+    rng: np.random.Generator,
+    *,
+    focus: Focus | None = None,
+    scores: npt.ArrayLike | None = None,
+) -> npt.NDArray[np.intp]:
+    """Rows of k systems drawn at random, in row order; all rows when k is None or too large.
+
+    Systems marked with `ScoreMatrix.prefer` are always among them (a random k of them if
+    there are more than k); the rest of the k are drawn from the other systems.
+
+    With a `focus`, the draw is weighted towards a place in the ranking of the systems (see
+    `efficient_evals.data.focus`). The ranking is by `scores` when given (one per system), and
+    by each system's score on the matrix's own items otherwise. Without a focus every system
+    is equally likely, and the draw is the same as it was before the option existed.
+    """
+    n = matrix.n_systems
+    if k is None or k >= n:
+        return np.arange(n, dtype=np.intp)
+    weights = None
+    if focus is not None:
+        weights = focus.weights(matrix.truth() if scores is None else scores)
+    kept = matrix.rows(matrix.preferred) if matrix.preferred else np.empty(0, dtype=np.intp)
+    if len(kept) >= k:
+        return np.sort(rng.choice(kept, size=k, replace=False)).astype(np.intp)
+    others = np.arange(n) if len(kept) == 0 else np.setdiff1d(np.arange(n), kept)
+    chance = None if weights is None else weights[others] / weights[others].sum()
+    drawn = rng.choice(others, size=k - len(kept), replace=False, p=chance)
+    return np.sort(np.concatenate([kept, drawn])).astype(np.intp)
 
 
 def load_scores(

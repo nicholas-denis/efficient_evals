@@ -39,14 +39,16 @@ Differences from the originals, which their data did not force them to face:
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
 
+from efficient_evals.data.focus import Focus
 from efficient_evals.data.frame import ItemFrame
+from efficient_evals.data.matrix import draw_systems
 
 from .base import Part
 from .clustering import correlation_features, kmeans, kmedoids_correlation, unique_rows
@@ -68,6 +70,7 @@ def _source_scores(
     rng: np.random.Generator,
     exclude: Collection[str] | None,
     name: str,
+    focus: Focus | None = None,
 ) -> tuple[IntArray, FloatArray, int]:
     """Columns of the items that may be chosen, and their scores [item, source system]."""
     if n is None:
@@ -82,10 +85,8 @@ def _source_scores(
     columns = np.flatnonzero(available)
     if not 1 <= n <= len(columns):
         raise ValueError(f"cannot choose {n} items from a pool of {len(columns)}")
-    if sources is None or sources >= history.n_systems:
-        rows = np.arange(history.n_systems)
-    else:
-        rows = np.sort(rng.choice(history.n_systems, size=sources, replace=False))
+    # preferred systems are always among them; a focus weights the rest
+    rows = draw_systems(history, sources, rng, focus=focus)
     scores = np.asarray(history.scores[np.ix_(rows, columns)], dtype=np.float64).T
     return columns, scores, len(rows)
 
@@ -199,17 +200,25 @@ class AnchorPointsOriginal:
              each selection (the paper uses 10); None uses all of them
     trials   how many random starts of the clustering to run, keeping the best (the official
              code uses one)
+    focus    draw the source systems mostly from around a place in the history's ranking,
+             e.g. `{at: 0.95, width: 0.15, floor: 0.1}`; None draws them evenly
     """
 
     sources: int | None = 10
     trials: int = 1
+    focus: Focus | Mapping[str, Any] | None = None
     needs_history: bool = True
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "focus", Focus.of(self.focus))
         if self.sources is not None and self.sources < 2:
             raise ValueError("a correlation needs at least 2 source systems")
         if self.trials < 1:
             raise ValueError("trials must be at least 1")
+
+    def _focus(self) -> Focus | None:
+        assert self.focus is None or isinstance(self.focus, Focus)
+        return self.focus
 
     def select(
         self,
@@ -221,7 +230,7 @@ class AnchorPointsOriginal:
         exclude: Collection[str] | None = None,
     ) -> Part:
         columns, scores, used = _source_scores(
-            frame, n, history, self.sources, rng, exclude, "AnchorPointsOriginal"
+            frame, n, history, self.sources, rng, exclude, "AnchorPointsOriginal", self._focus()
         )
         assert n is not None
         if used < 2:
@@ -258,17 +267,25 @@ class AnchorPointsScoreVector:
              systems, a few hundred)
     trials   how many k-means runs, keeping the one with the lowest inertia (tinyBenchmarks
              uses 5)
+    focus    draw the source systems mostly from around a place in the history's ranking,
+             e.g. `{at: 0.95, width: 0.15, floor: 0.1}`; None draws them evenly
     """
 
     sources: int | None = 300
     trials: int = 5
+    focus: Focus | Mapping[str, Any] | None = None
     needs_history: bool = True
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "focus", Focus.of(self.focus))
         if self.sources is not None and self.sources < 1:
             raise ValueError("sources must be at least 1")
         if self.trials < 1:
             raise ValueError("trials must be at least 1")
+
+    def _focus(self) -> Focus | None:
+        assert self.focus is None or isinstance(self.focus, Focus)
+        return self.focus
 
     def select(
         self,
@@ -280,7 +297,7 @@ class AnchorPointsScoreVector:
         exclude: Collection[str] | None = None,
     ) -> Part:
         columns, scores, used = _source_scores(
-            frame, n, history, self.sources, rng, exclude, "AnchorPointsScoreVector"
+            frame, n, history, self.sources, rng, exclude, "AnchorPointsScoreVector", self._focus()
         )
         assert n is not None
         items, weights, inertia, distinct = kmeans_anchors(scores, n, rng, self.trials)

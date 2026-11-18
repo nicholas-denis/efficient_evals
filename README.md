@@ -11,12 +11,14 @@ anchor-weighted mean, p-IRT, gp-IRT), each of which can be given a forced interv
 of any selector with any compatible estimator on cached results, driven by one YAML file. A
 first [report](reports/bestrand_coverage/index.html) is built from saved replications. The
 [Wiki](#wiki) explains each piece, and [docs/methods.md](docs/methods.md) explains how they fit
-together. The Inspect integration is not implemented yet.
+together. Models can be run on benchmarks through Inspect, with every score cached so that
+nothing is ever called twice (see
+[Running models on benchmarks](#running-models-on-benchmarks-runconfig-run_evaluations-inspectbackend)).
 
 ## Quickstart
 
-Five steps: set up the environment, download the datasets, build the result cache, look up
-a result, replay a method. Run every command from the repository root.
+Six steps: set up the environment, download the datasets, build the result cache, look up
+a result, replay a method, run a model. Run every command from the repository root.
 
 ### 1. Set up the environment
 
@@ -66,7 +68,8 @@ repository root. In PowerShell, run `& .\.venv\Scripts\Activate.ps1`.
 Use `deactivate` to leave the environment. `.venv/` is local and excluded from Git.
 
 Optional extras are `irt` (`py-irt`, which brings PyTorch and Pyro; a large download) and
-`inspect` (Inspect AI). For example, `uv pip install -e ".[dev,irt]"` adds IRT fitting.
+`inspect` (Inspect AI, Inspect Evals and the OpenAI-compatible client, for running models). For
+example, `uv pip install -e ".[dev,irt]"` adds IRT fitting and `".[dev,irt,inspect]"` everything.
 
 pandas is pinned below version 3 because `py-irt` requires it. If your environment was
 created before the pin, run the install command again to switch.
@@ -135,6 +138,22 @@ of 50, 200 and 500 items. Each system gets its own estimate and interval, which 
 with that system's score on the whole task. It takes under half a minute and calls no endpoint.
 [Replay](#replay-replay-summarise) explains the printed columns, and
 [Studies from a config](#studies-from-a-config-studyconfig-run_study) the config.
+
+### 6. Run a model on a benchmark
+
+```sh
+uv pip install -e ".[dev,inspect]"
+cp .env.example .env        # then put your API key and the endpoint address in .env
+uv run --no-sync python scripts/run.py configs/run_example.yaml --dry-run
+uv run --no-sync python scripts/run.py configs/run_example.yaml
+```
+
+The config names the models and the benchmarks, and optionally a method that chooses which
+items to run. Scores already in the cache are used; only missing items are sent to the model,
+through Inspect, and each new score is stored. The dry run shows how many calls would be made
+without making any, and running the same config twice makes no calls the second time.
+[Running models on benchmarks](#running-models-on-benchmarks-runconfig-run_evaluations-inspectbackend)
+explains the config, the benchmark definitions and how history is used.
 
 ## Datasets
 
@@ -309,7 +328,7 @@ These are two different activities, and the code keeps them apart.
 | Tasks | The benchmarks named in the config: one, or a list | The cached tasks named in the config |
 | Ground truth | None | Each target system's full-task score |
 | Output | For each benchmark: an estimate and, where the method has one, an interval | For each task, method and budget: bias, error, coverage, width |
-| Code | `Method.plan` and `Plan.estimate`, or `plan_suite` and `SuitePlan.estimate` | `replay`, `replay_suite`, `run_study` |
+| Code | `run_evaluations` (`scripts/run.py`), built on `Method.plan` and `Plan.estimate` | `replay`, `replay_suite`, `run_study` (`scripts/replay.py`) |
 
 Three rules follow.
 
@@ -438,6 +457,59 @@ decides how hard the test is, so there are three kinds:
 `history`, `targets` and `dropped`. The chronological kind needs dates, which
 `cache.system_meta()` supplies for the 4,425 systems of the newer leaderboard. Systems without
 a date are listed in `dropped`.
+
+### Focusing the history: `Focus`
+
+**What.** Three methods work on a subset of the history systems, and by default the subset is
+spread evenly over the whole history:
+
+| Method | What it draws | Default |
+|---|---|---|
+| IRT fit (so IRT anchors, p-IRT, gp-IRT) | `systems` (300), once per fit | at random, evenly |
+| Anchor points (both kinds) | `sources` (10 or 300), for every selection | at random, evenly |
+| BestRand | `probes` (5) | evenly spaced over the range of scores |
+
+A `focus` makes each of them lean towards one part of the history's ranking:
+
+```yaml
+focus: {at: 0.95, width: 0.15, floor: 0.1}
+```
+
+| Key | Meaning |
+|---|---|
+| `at` | Where the system to be evaluated is expected, as a percentile of the history's scores on that benchmark: 0 is the weakest history system, 1.0 the strongest (or anything above it) |
+| `width` | How far from `at` the extra weight reaches (default 0.15) |
+| `floor` | The weight every system keeps, relative to 1 at `at` (default 0.1). No system is ever excluded |
+
+A history system at percentile r gets the weight `floor + (1 − floor) × exp(−½ ((r − at) / width)²)`.
+
+**Why.** A history system far weaker than the one being evaluated says little about the
+questions that system might miss. When you know roughly where a new model sits (a new frontier
+model is at the top), the systems near it are the relevant ones. The floor is there because a
+model fitted only to systems of the same strength cannot tell which questions separate strong
+from weak.
+
+**How.** `focus` is an option of the IRT settings, of both anchor-point selectors and of
+BestRand. It is off unless given, and without it every draw is exactly what it was before.
+
+```yaml
+selectors: [{kind: anchor_points_irt, irt: {systems: 300, focus: {at: 1.0}}}]
+selectors: [{kind: anchor_points_score_vector, sources: 300, focus: {at: 1.0}}]
+selectors: [{kind: bestrand, probes: 5, focus: {at: 1.0}}]
+```
+
+- The ranking is by each history system's full score on the benchmark (for a suite: its mean
+  over the suite's tasks).
+- For BestRand the focus replaces `probe_choice`: the probes are spaced so that each stands for
+  an equal share of the weight.
+- In a [mixed history](#running-models-on-benchmarks-runconfig-run_evaluations-inspectbackend)
+  the models run under the benchmark's own definition are always included; the focus applies to
+  the others.
+- In a study with the `top_score` split every target is above the history, so `at: 1.0`. In a
+  live run `at` is your estimate of where the new model sits.
+
+**Not measured yet.** Whether a focused draw beats an even one, or simply using every history
+system, is experiment 2 in [docs/planned_experiments.md](docs/planned_experiments.md).
 
 ### Parts and selections: `Part`, `Selection`
 
@@ -878,6 +950,7 @@ choosing a spread of them) and predictable (for estimating the score on items no
 | `epochs`, `lr` | `2000`, `0.1` | py-irt optimisation settings |
 | `seed` | `42` | seed of the fit and of the draw of systems |
 | `cache_dir` | none | folder where fitted models are kept |
+| `focus` | none | draw the `systems` mostly from one part of the history's ranking; see [Focusing the history](#focusing-the-history-focus) |
 | `scope` | `task` | `task`: a model per task. `suite`: one model over all tasks of a [suite](#suites-suite-suiteplan-plan_suite-replay_suite) |
 
 **How faithful it is.** Written from the authors' experiment code
@@ -983,10 +1056,71 @@ anchor points, centred on the estimate and labelled `assumed`.
 
 **Cost.** Fitting one system's ability takes a few milliseconds.
 
-**On the cached data.** Studies are running; results will be in
-`docs/tinybenchmarks_results.md`. The configs are `configs/replay_tinybenchmarks_small_tasks.yaml`
-(per task, seven small tasks) and `configs/replay_tinybenchmarks_leaderboard_v1_suite.yaml`
-(the three modes on the six leaderboard tasks, at the paper's budgets).
+**On the cached data.** On seven small tasks with one model per task, the IRT estimators roughly
+halve the error of simple random sampling (median efficiency 2.7 at n = 100), and they do so
+on a plain random sample as well as on the IRT anchors: the gain comes from the estimator, not
+from the selection. The anchors with a plain mean are biased and no better than a random sample
+from n = 100. The forced intervals of the IRT estimators cover 99.8%, far too wide. See
+[docs/tinybenchmarks_results.md](docs/tinybenchmarks_results.md) for error, efficiency, coverage
+and interval width by method and budget. On the six leaderboard tasks replayed together
+(`configs/replay_tinybenchmarks_leaderboard_v1_suite.yaml`), fitting one ability per system
+from its answers on all six tasks roughly doubles the efficiency at 30 and 60 items per task
+(6.8 and 4.8 against 3.2 and 3.6 for a model per task) and makes no difference at 100; joint
+item parameters without the pooled ability do not help. The same note has those results.
+
+### Predictors: `ItemMean`, `IRTPredictor`, `ScoreVectorRegression`, `FactorModel`
+
+**What.** A predictor gives a system's expected score on *every item* of a benchmark, from the
+history and, optionally, the system's scores on a few items.
+
+```text
+Predictor.fit(frame, history)                -> FittedPredictor     once per history
+FittedPredictor.predict(positions, scores)   -> predictions [system, N items], each in [0, 1]
+FittedPredictor.adaptive                     -> does it use the system's own scores?
+```
+
+**It is not an estimator.** It does not say what the system scores on the benchmark, and it has
+no interval. p-IRT and gp-IRT are estimators: rules that turn the IRT predictor's output into a
+benchmark score. Predictors exist so that any of them can feed the estimators that correct
+predictions with a sample (PPI and its relatives), which are the next stage.
+
+| Predictor | Config kind | From the history | Fitted to the system |
+|---|---|---|---|
+| `ItemMean` | `item_mean` | each item's mean score | nothing: the same predictions for every system |
+| `IRTPredictor` | `irt` | item parameters of the IRT model | its ability |
+| `ScoreVectorRegression` | `score_vector_regression` | each item described by the history systems' scores on it | a ridge regression of its observed scores on those vectors (Zhang, Dorner and Hardt, 2025) |
+| `FactorModel` | `factor_model` | a vector per item and per system, P = sigmoid(u·v) (Wu, Nair and Candes, 2026) | its vector, from a prior and its answers |
+
+**How.**
+
+```python
+from efficient_evals import build_predictor
+from efficient_evals.predict import imputed_score
+
+predictor = build_predictor({"kind": "factor_model", "rank": 16})
+fitted = predictor.fit(frame, history=history)
+predictions = fitted.predict(positions, scores)        # [system, N]
+imputed_score(predictions, positions, scores)          # observed scores kept, the rest predicted
+```
+
+`positions` are the items the system has been run on, as positions in the frame, and `scores`
+its scores on them. The predictions cover every item, the observed ones included (there the
+prediction is the model's fitted value, not the observed score). With the IRT predictor,
+`imputed_score` is exactly the p-IRT estimate.
+
+**Things to know.**
+
+- Predictors that draw history systems take the same [`focus`](#focusing-the-history-focus)
+  option as the selectors.
+- The ridge penalty of the score-vector regression (`alpha`, 10 in the paper) matters: with
+  about as many history systems as observed items, a small penalty predicts single items worse
+  than the plain item mean. Raise `alpha` or lower `sources`.
+- The factor model needs PyTorch (the `irt` extra). Its fit is kept per history.
+- Right/wrong scores limit every predictor: an answer's own coin-flip noise cannot be predicted.
+  How predictable single answers are on the real benchmarks has not been measured yet.
+
+[docs/predictor_plan.md](docs/predictor_plan.md) has the first measurements (simulated data
+only), further predictors worth adding, and how predictors relate to GREG-type estimators.
 
 ### Replay: `replay`, `summarise`
 
@@ -1120,7 +1254,9 @@ print(f"estimate {result.estimate:.3f} [{low:.3f}, {high:.3f}] ({result.interval
 ```
 
 On a live system the only change is the fourth argument of `get_or_run`: a function that runs
-the missing items. The Inspect adapter will supply it.
+the missing items. `scripts/run.py` does all of this from a config, with Inspect running the
+missing items; see
+[Running models on benchmarks](#running-models-on-benchmarks-runconfig-run_evaluations-inspectbackend).
 
 ### Methods from a config: `build_method`
 
@@ -1165,6 +1301,8 @@ output: reports/replay_example.csv
 |---|---|
 | `tasks` | Cached tasks, each replayed on its own. `context` may be partial, as long as it picks out one cached version. A task may add [`item_weights`](#item-weights-itemframeweights) |
 | `suites` | Groups of cached tasks replayed together: `name`, `tasks` (names or full entries) and a `context` shared by them. Needed by methods with `scope: suite` or `ability: suite`; any method can run in one |
+| `benchmarks`, `definitions`, `history_strict` | Benchmarks that were run here through Inspect, by name from the definitions file. The targets are the models with full results under the benchmark's own definition. With `history_strict: false` the history is the benchmark's borrowed history and every such model is a target; with `true` those models are split into history and targets |
+| `leave_one_out`, `history_mix` | For `benchmarks`. `leave_one_out: true` makes each model with full results the target in turn, with a history built without it: the other models run here (`history_strict: true`), the borrowed history (`false`), or both stacked (`history_mix: true`). The summary pools the held-out models |
 | `split` | `kind` (`random`, `chronological`, `top_score`), `targets` (a share or a count), `seed`, `max_targets` |
 | `budgets` | Items to evaluate per system. Whole numbers are counts; numbers with a decimal point are shares of the task (`0.05` is 5%) |
 | `replications`, `level`, `seed` | Repetitions per budget, confidence level, random seed |
@@ -1188,9 +1326,182 @@ suites:
 budgets: [10, 30, 60, 100]
 ```
 
+**Summarising a study: four measures, always together.** `scripts/summarize_study.py` reads a
+study's CSV and prints, for every method and budget, the median over tasks (with the lowest and
+highest task) of:
+
+| Measure | Question it answers |
+|---|---|
+| MAE | How far off is the estimate, in score points? |
+| Efficiency | Is it more accurate than a simple random sample of the same size? |
+| Coverage | Do the 95% intervals contain the truth 95% of the time? |
+| Width | How wide are those intervals? |
+
+```sh
+uv run --no-sync python scripts/summarize_study.py reports/tinybenchmarks_small_tasks.csv
+uv run --no-sync python scripts/summarize_study.py reports/tinybenchmarks_small_tasks.csv --by-task
+```
+
+No one of them is enough. A method beats simple random sampling only if its efficiency is above
+1 *and* its interval is honest (coverage near the stated level) *and* no wider than it needs to
+be: an interval that covers 99.8% at the width of a random sample's is wasting the accuracy
+the method gained. Results notes report all four. The medians over tasks are for comparing
+methods; `--by-task` gives the per-task numbers, which are what the CSV holds.
+
 A method that can't handle a task (the `exact` interval on graded scores) and a budget larger
-than a task are left out, with the reason reported. Live runs through Inspect will be driven by
-the same kind of file.
+than a task are left out, with the reason reported. Running models through Inspect is driven by
+a config of the same kind; see
+[Running models on benchmarks](#running-models-on-benchmarks-runconfig-run_evaluations-inspectbackend).
+
+### Running models on benchmarks: `RunConfig`, `run_evaluations`, `InspectBackend`
+
+**What.** One YAML file names models (one or many) and benchmarks (one or many). For every pair,
+`scripts/run.py` looks the needed scores up in the result cache, sends only the missing items to
+the model through [Inspect](https://inspect.aisi.org.uk/), stores each score as it comes back,
+and reports the model's estimated score on the benchmark.
+
+```sh
+uv pip install -e ".[dev,inspect]"                                    # once
+uv run --no-sync python scripts/run.py configs/run_example.yaml --dry-run   # shows the calls; makes none
+uv run --no-sync python scripts/run.py configs/run_example.yaml
+uv run --no-sync python scripts/run.py configs/run_example.yaml             # again: no calls at all
+```
+
+**Inspect in four words.** A *task* is a benchmark as Inspect runs it: a dataset, a way of
+prompting, and a scorer. A *sample* is one item of the dataset, with an id. A *scorer* turns an
+answer into a score. A *log* is the file Inspect writes for a run, holding every prompt, answer
+and score; open one with `inspect view`. The ready-made tasks come from the Inspect Evals
+package. We change nothing in Inspect: a run here is an ordinary Inspect evaluation of a task
+restricted to chosen samples.
+
+**What a benchmark is.** A dataset together with every setting that changes its scores.
+`configs/benchmarks.yaml` holds the definitions:
+
+```yaml
+mmlu_pro:
+  task: mmlu_pro                              # the name results are stored under
+  inspect: {task: inspect_evals/mmlu_pro}     # the Inspect task; `args` are its own options
+  generate: {}                                # temperature, max_tokens, ...; empty = provider defaults
+  version: inspect-evals-0.29                 # change it when the task's code changes the scores
+  frame: borrowed                             # see "History" below
+  borrowed_history:
+    context: {harness: helm-capabilities}
+    items: {kind: prefix, prefix: id}
+```
+
+All of `task`, `inspect`, `generate`, `version` and `context` go into the cache key. Results
+obtained under different settings are therefore never mixed, and changing a setting means the
+benchmark is run again under the new definition.
+
+**Generation settings.** None is set unless the definition sets it. Inspect has no defaults of
+its own, and the two tasks defined so far set none, so each model runs at its provider's
+defaults. Set `generate` only when a benchmark's accepted protocol asks for it.
+
+**The run config.**
+
+```yaml
+benchmarks: [mmlu_pro, gsm8k]
+models:
+  - deepinfra/moonshotai/Kimi-K3
+  - openai/gpt-5.4-nano-2026-03-17
+endpoint:
+  inspect_prefix: openai-api/las      # an OpenAI-compatible endpoint called "las"
+  api_key_env: LAS_API_KEY            # the NAME of the variable; never the key
+  base_url_env: LAS_BASE_URL
+  headers: {x-litellm-tags: benchmarking}
+method:                               # leave out to run every item
+  name: bestrand-200
+  selectors: [{kind: bestrand, probes: 5}]
+  estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  n: 200
+history_strict: false
+```
+
+| Key | Meaning |
+|---|---|
+| `benchmarks`, `models` | One or many of each. Every pair gets its own row of output; nothing is pooled |
+| `endpoint` | How models are reached. With `inspect_prefix: openai-api/<name>`, Inspect reads `<NAME>_API_KEY` and `<NAME>_BASE_URL` from the environment or from a `.env` file in the folder you run from. `.env` is ignored by git |
+| `method` | A selector, an estimator and `n`, as in a study. Without it every item is run, which is also how a model's full results (and so future history) are obtained |
+| `history_strict`, `min_history` | Which past results a method may learn from; see below |
+| `seed` | The items chosen depend on the seed and the benchmark, not on the model, so every model is run on the same items |
+| `on_error` | `stop` (default) ends the run at the first failed calls; `continue` goes on to the next model |
+| `dry_run` | Report how many calls would be made; make none |
+| `output` | CSV with one row per model and benchmark |
+
+**Cache first.** A score is identified by benchmark definition, item, provider and model. If it
+is in the cache it is used; only missing items are run. So: the same config twice makes no
+calls the second time; a larger sample calls only the items not yet seen; a model added to the
+list is the only one run. The item list of a benchmark is kept beside the cache after its first
+use, so a fully cached run needs neither the dataset nor the network.
+
+**History.** A method such as BestRand or IRT anchors learns from models that already have full
+results. Nothing has to be downloaded for that: a cache that starts empty gains history as models
+are run on every item.
+
+| `history_strict` | `history_mix` | A method learns from |
+|---|---|---|
+| `true` (default) | | results stored under the benchmark's **own definition** only |
+| `false` | `false` (default) | the same; but when fewer than `min_history` systems have such results, the benchmark's `borrowed_history`: results for the same questions measured under **another definition** (downloaded leaderboard data, another harness) |
+| `false` | `true` | **both, stacked into one table**: the systems measured under the own definition, then the borrowed ones |
+
+- The two kinds are mixed only when `history_mix` asks for it, and the model being evaluated is
+  never in its own history.
+- In a mixed history the own-definition systems are marked as *preferred*: any method that
+  works on a random subset of the history (an IRT fit on 300 systems, anchor points on some
+  source systems) always includes them. Among thousands of borrowed systems they would
+  otherwise almost never be drawn. BestRand chooses its probes by score, so it uses an own
+  system only when that system sits where a probe is wanted.
+- Mixing treats a question as the same question under both definitions. Where the two
+  harnesses make a question behave differently, a model fitted to the mix describes neither
+  exactly. Whether mixing helps is an empirical matter; the leave-one-out study below tests it.
+- Borrowing needs an *item map* saying which of their items is which of ours:
+  `identity`, `prefix`, `position`, or a CSV `file`. `scripts/item_maps.py check` tests a map
+  against the question text; `build` makes one by matching text.
+- `frame: borrowed` makes the items the borrowed history covers the benchmark (MMLU-Pro here is
+  the 1,000 questions HELM ran, not all 12,032).
+- Borrowed history is safe for *choosing* items, because the estimate still comes only from the
+  new model's own scores. It is an assumption for p-IRT and gp-IRT, which predict scores from
+  history and so take items to behave the same under both definitions.
+- Every output row says which history was used (`none`, `same`, `borrowed`, `mixed`), how many
+  systems it had, and how many of them were measured under the own definition. A method that needs history and has none stops with the reason.
+
+| Benchmark | Inspect task | Borrowed history | Item map | Checked by text |
+|---|---|---|---|---|
+| `mmlu_pro` | `inspect_evals/mmlu_pro` | HELM Capabilities, 68 systems, 1,000 questions | `id` + question id | 1,000 of 1,000 |
+| `gsm8k` | `inspect_evals/gsm8k` | Open LLM Leaderboard v1, 4,618 systems, 1,319 questions | CSV built by text | 1,319 of 1,319 |
+
+**Full runs.** A run config without `method` runs every item, which gives a model's true score on
+the benchmark. `configs/run_full_mmlu_pro_gsm8k.yaml` does this for two models on MMLU-Pro and
+GSM8K (4,628 calls, 16 minutes, no failures). Models with full results are history for later
+models, and they can be replay targets: a study config with `benchmarks: [...]` replays any
+method on them, learning from their own kind or from borrowed history
+(`configs/replay_new_models_mmlu_pro_gsm8k.yaml`).
+
+**Leave-one-out.** With several models run in full, `configs/replay_leave_one_out_mmlu_pro_gsm8k.yaml`
+holds each out in turn and predicts it from the downloaded history plus the other models run
+here. Changing `history_mix` and `history_strict` in that file gives the same test with the
+downloaded history alone, or the other models alone.
+
+**On two models run here.** With borrowed history, BestRand kept its gain on MMLU-Pro
+(efficiency 1.24 to 1.45, honest intervals) and gained nothing on GSM8K, where both models score
+above every system in the history. IRT anchors with a plain mean were biased on both. See
+[docs/new_models_results.md](docs/new_models_results.md) for error, efficiency, coverage and
+interval width by method and budget, and for how little two models can show.
+
+**When calls fail.** The reason is printed in a banner (`CALLS FAILED`, with the first error from
+the endpoint). Scores obtained before the failure are already stored, so a rerun calls only what
+failed. No estimate is made from an incomplete set of items. A missing key or endpoint address
+stops the run before anything is called.
+
+**In code.**
+
+```python
+from efficient_evals.adapters.inspect import InspectBackend
+from efficient_evals.run import load_run, run_evaluations
+
+rows = run_evaluations(load_run("configs/run_example.yaml"), InspectBackend())
+rows[0].estimate, rows[0].lower, rows[0].upper, rows[0].cached, rows[0].called
+```
 
 ### Simulated data: `simulate_irt`
 
@@ -1207,13 +1518,14 @@ also run on it, so they need no downloaded data.
 
 | Piece | Status |
 |---|---|
-| Results of the tinyBenchmarks studies (per task, and the three modes on the leaderboard suite) | running |
-| Estimators that correct predictions with a random sample (prediction-powered inference) | next stage |
+| Results of the leave-one-out test on the models run here, of the focused draw, and of the realistic splits | planned: [docs/planned_experiments.md](docs/planned_experiments.md) |
+| Estimators that correct predictions with a random sample (PPI, PPI++, GREG-type) | next stage; the predictors they need exist: [docs/predictor_plan.md](docs/predictor_plan.md) |
 | Active and adaptive selection (active inference, adaptive testing) | the stage after |
 | Item weights in the tinyBenchmarks methods, BestRand and anchor points | the abstraction is in; these methods have not opted in yet |
 | Stratified sampling by sub-task (the natural design under balance weights) | deferred until the stages above are done; item weights stay off by default |
 | Full study harness: config-driven runs, results tables, plots | alongside the methods |
-| Inspect adapter (the runner for live systems) | planned |
+| IFEval through Inspect | left out: its scorer needs a package that is not on PyPI |
+| Running a suite of benchmarks with a shared ability (joint tinyBenchmarks) on live models | not yet; one benchmark at a time works |
 | Estimator for mixed selections, giving intervals to the history-based methods | later, with prediction-powered inference |
 
 [docs/methods.md](docs/methods.md) explains how all the pieces interact and how to add a
@@ -1230,13 +1542,18 @@ src/efficient_evals/
   suite.py    # SuitePlan and plan_suite: a plan per task of a suite, estimated together
   registry.py # build a method from a config dict
   models/     # IRT: fitting through py-irt (one task or a suite), ability of a new system
+  predict/    # predictors of a system's score on every item: item mean, IRT, regression, factor model
   evaluate/   # replay and its summary; studies driven by a YAML config; coverage from saved replays
-  adapters/   # framework integrations; Inspect imports belong here
-configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies
+  run/        # running models on benchmarks: configs, history, the cache-then-run loop
+  adapters/   # inspect.py: the Inspect backend. The only place that imports Inspect
+configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies;
+              # benchmarks.yaml: what each benchmark is; run_*.yaml: runs of models; item_maps/
 reports/      # summary tables written by studies; bestrand_coverage/index.html, a full report
-scripts/      # fetch_*.py, build_cache.py, replay.py, report_bestrand_coverage.py, check_bestrand_reference.py, ...
+scripts/      # fetch_*.py, build_cache.py: data; replay.py, summarize_study.py: studies of methods;
+              # run.py, item_maps.py: running models through Inspect; report_*.py, check_*.py
 tests/        # automated tests
-docs/         # methods.md: how the code fits together and how to extend it; results and design notes per method
+docs/         # methods.md: how the code fits together and how to extend it; results and design notes per
+              # method; planned_experiments.md: what is to be run next and why
 data/         # local datasets and cache, excluded from git
 ```
 

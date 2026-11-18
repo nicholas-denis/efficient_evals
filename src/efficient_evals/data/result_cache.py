@@ -463,7 +463,8 @@ class ResultCache:
     ) -> Lookup:
         """Scores for the requested items, calling `runner` only for those not cached.
 
-        `runner` gets the missing item ids and returns their scores, which are stored.
+        `runner` gets the missing item ids and returns their scores, which are stored. If it
+        returns scores for only some of them, those are stored and an error is raised.
         Pass `runner=None` for systems that cannot be run (imported results): a miss is an error.
         """
         hit = self.get(task, system, item_ids, context, repeat=repeat)
@@ -476,20 +477,15 @@ class ResultCache:
                 f"{system.provider}/{system.model} on {task!r}, and no runner was given"
             )
         new = dict(runner(missing))
+        scored = {i: new[i] for i in missing if i in new}
+        if scored:  # stored first: a run that fails part-way keeps what it obtained
+            self.put(task, system, scored, context, repeat=repeat, source=source, log=log)
         absent = [i for i in missing if i not in new]
         if absent:
             raise RuntimeError(
-                f"runner returned no score for {len(absent)} items, e.g. {absent[:3]}"
+                f"runner returned no score for {len(absent)} of {len(missing)} items, e.g. "
+                f"{absent[:3]}; the {len(scored)} it did return are stored"
             )
-        self.put(
-            task,
-            system,
-            {i: new[i] for i in missing},
-            context,
-            repeat=repeat,
-            source=source,
-            log=log,
-        )
         return self.get(task, system, item_ids, context, repeat=repeat)
 
 

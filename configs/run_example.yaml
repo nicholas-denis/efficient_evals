@@ -1,0 +1,47 @@
+# Run models on benchmarks through Inspect, reusing every score already in the result cache.
+#
+#     uv run --no-sync python scripts/run.py configs/run_example.yaml --dry-run   # calls nothing
+#     uv run --no-sync python scripts/run.py configs/run_example.yaml
+#
+# Needs the inspect extra:  uv pip install -e ".[dev,inspect]"
+# Run it twice: the second time every score is found in the cache and no call is made.
+
+cache_dir: data/cache
+log_dir: logs/inspect                 # Inspect writes one log per run here: every prompt, answer, score
+definitions: configs/benchmarks.yaml  # what each benchmark is
+
+benchmarks: [mmlu_pro, gsm8k]         # one or many, by name
+
+models:                               # one or many, named as the endpoint expects them
+  - deepinfra/moonshotai/Kimi-K3
+  - openai/gpt-5.4-nano-2026-03-17
+  - gemini/gemini-3.5-flash-lite
+
+endpoint:
+  # Put before each model name to form the name Inspect uses. "openai-api/las" means: an
+  # OpenAI-compatible endpoint called "las"; Inspect then reads LAS_API_KEY and LAS_BASE_URL
+  # from the environment or from a .env file in the folder you run from.
+  inspect_prefix: openai-api/las
+  api_key_env: LAS_API_KEY            # the NAME of the variable; the key itself never goes here
+  base_url_env: LAS_BASE_URL          # the NAME of the variable holding the endpoint address
+  headers: {x-litellm-tags: benchmarking}   # sent with every request
+  max_connections: 8                  # requests in flight at a time
+
+# Which items to run and how to estimate the benchmark score from them. Leave `method` out to
+# run every item (that is also how a model's full results, and so future history, are obtained).
+method:
+  name: bestrand-200
+  selectors: [{kind: bestrand, probes: 5}]
+  estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  n: 200                              # items per benchmark: a count, or a share such as 0.1
+
+# true: a method learns only from results stored under the benchmark's own definition.
+# false: when fewer than `min_history` systems have such results, it may use the benchmark's
+#        `borrowed_history` (results measured under another definition). The output says which.
+history_strict: false
+min_history: 10
+
+level: 0.95
+seed: 0
+on_error: stop                        # stop: end the run at the first failed calls; continue: go on
+output: reports/run_example.csv

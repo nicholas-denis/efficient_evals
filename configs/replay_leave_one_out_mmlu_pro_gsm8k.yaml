@@ -1,0 +1,64 @@
+# Leave-one-out on the models run here through Inspect, on MMLU-Pro (1,000 questions) and GSM8K
+# (1,319). Each model with full results is held out in turn; the methods learn from a history
+# built without it, choose items, and estimate its score, which is compared with its true score.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_leave_one_out_mmlu_pro_gsm8k.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/leave_one_out_mixed.csv --by-task
+#
+# The history is MIXED: the downloaded results (HELM for MMLU-Pro, the Open LLM Leaderboard for
+# GSM8K) stacked with the other models run here. To test the other two histories, change the
+# two keys below and the two output paths:
+#
+#     downloaded only    history_strict: false, history_mix: false
+#     models run here    history_strict: true,  history_mix: false   (too few for the IRT methods
+#     only                                                             until many have been run)
+#
+# Nothing is called: every score is read from the cache. A history-based fit is made once per
+# held-out model, so the IRT methods take a few minutes per model and benchmark the first time.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+definitions: configs/benchmarks.yaml
+benchmarks: [mmlu_pro, gsm8k]
+leave_one_out: true
+history_strict: false
+history_mix: true
+
+budgets: [25, 50, 100, 200, 500]
+replications: 1000   # for methods that do not set their own
+level: 0.95
+seed: 0
+
+methods:
+  - name: srs
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-5
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: tiny-mean            # IRT anchors, then only the mean of their scores
+    replications: 100
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt}
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: tiny-weighted
+    replications: 100
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: weighted_mean, assume_srs: true}
+  - name: tiny-p-irt
+    replications: 100
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: p_irt, assume_srs: true}
+  - name: tiny-gp-irt
+    replications: 100
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: gp_irt, assume_srs: true}
+  - name: srs-p-irt
+    replications: 100
+    selectors: [{kind: srs}]
+    estimator: {kind: p_irt, irt: *irt, assume_srs: true}
+
+output: reports/leave_one_out_mixed.csv
+save_replications: data/replays/leave_one_out_mixed

@@ -287,6 +287,45 @@ def replay_suite(
     }
 
 
+def combine_targets(results: Sequence[ReplayResult]) -> ReplayResult:
+    """Replays of one method on different target systems, as one result over all of them.
+
+    A leave-one-out study replays each target with its own history; this puts the targets side
+    by side so that they are summarised together. The replays must share method, budgets and
+    replications.
+    """
+    first = results[0]
+    for other in results[1:]:
+        if (other.budgets, other.replications, other.N) != (
+            first.budgets,
+            first.replications,
+            first.N,
+        ):
+            raise ValueError("replays to combine must share budgets, replications and items")
+
+    def side_by_side(name: str) -> Any:
+        parts = [getattr(result, name) for result in results]
+        return None if any(part is None for part in parts) else np.concatenate(parts, axis=2)
+
+    return ReplayResult(
+        method=first.method,
+        budgets=first.budgets,
+        targets=tuple(system for result in results for system in result.targets),
+        N=first.N,
+        truth=np.concatenate([result.truth for result in results]),
+        item_variance=np.concatenate([result.item_variance for result in results]),
+        error=np.concatenate([result.error for result in results], axis=2),
+        se=side_by_side("se"),
+        covered=side_by_side("covered"),
+        width=side_by_side("width"),
+        interval_kind=first.interval_kind,
+        level=first.level,
+        seed=first.seed,
+        seconds=sum(result.seconds for result in results),
+        binary=all(result.binary for result in results),
+    )
+
+
 def _mean_and_se(per_replication: FloatArray) -> tuple[float, float]:
     """Mean over replications, and its Monte Carlo standard error."""
     r = len(per_replication)
