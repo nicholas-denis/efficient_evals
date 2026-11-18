@@ -2,8 +2,21 @@
 
 from .interfaces import BenchmarkAdapter, Estimator, ModelAdapter, SamplingStrategy
 from .sampling import AdaptiveStratifiedSampler, ProportionalStratifiedSampler, SimpleRandomSampler
-from .stats import MeanEstimator
+from .stats import (FinitePopulationMeanEstimator, MeanEstimator,
+                    SequentialStoppingEstimator, StratifiedMeanEstimator, SpearmanCorrelationEstimator)
+from .simulation import (MonteCarloSimulator, OfflineSimulation, SimulationRow,
+                         normalized_estimation_error, research_metrics)
 from .types import BenchmarkSpec, EstimationResult, ExperimentConfig, ModelSpec, Observation
+from .mteb_adapter import (MTEBEnglishSTSAdapter, MTEBSTSAdapter,
+                           STSModelConfig, SentenceTransformerAdapter)
+from .mteb_simulation import MTEBOfflineSimulation, MTEBSimulationRow
+from .mteb_extended import (
+    MTEBEnglishClassificationAdapter, MTEBEnglishRetrievalAdapter,
+    MTEBClassificationAdapter, MTEBRetrievalAdapter,
+    TaskSamplingContract, CLASSIFICATION_CONTRACT, RETRIEVAL_CONTRACT,
+    SUPPORTED_TASK_TYPES, UNSUPPORTED_TASK_TYPES,
+)
+from .cost import GPUEvaluationCost, GPUCostMeter, LocalCausalLMAdapter
 
 __all__ = [
     "BenchmarkAdapter",
@@ -14,6 +27,10 @@ __all__ = [
     "ModelAdapter",
     "ModelSpec",
     "MeanEstimator",
+    "FinitePopulationMeanEstimator",
+    "StratifiedMeanEstimator",
+    "SequentialStoppingEstimator",
+    "SpearmanCorrelationEstimator",
     "Observation",
     "ProportionalStratifiedSampler",
     "AdaptiveStratifiedSampler",
@@ -23,6 +40,26 @@ __all__ = [
     "export_eval_results",
     "load_mmlu_dataset",
     "mmlu",
+    "MTEBEnglishSTSAdapter",
+    "MTEBSTSAdapter",
+    "STSModelConfig",
+    "SentenceTransformerAdapter",
+    "MTEBOfflineSimulation",
+    "MTEBSimulationRow",
+    "normalized_estimation_error",
+    "research_metrics",
+    "MTEBEnglishClassificationAdapter",
+    "MTEBEnglishRetrievalAdapter",
+    "MTEBClassificationAdapter",
+    "MTEBRetrievalAdapter",
+    "TaskSamplingContract",
+    "CLASSIFICATION_CONTRACT",
+    "RETRIEVAL_CONTRACT",
+    "SUPPORTED_TASK_TYPES",
+    "UNSUPPORTED_TASK_TYPES",
+    "GPUEvaluationCost",
+    "GPUCostMeter",
+    "LocalCausalLMAdapter",
 ]
 
 
