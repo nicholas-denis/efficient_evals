@@ -54,6 +54,12 @@ def test_matrix_truth_values_and_subset() -> None:
     m = sim.matrix
     assert m.scores.dtype == np.uint8 and m.complete
     assert np.allclose(m.truth(), m.scores.mean(axis=1))
+    assert m.truth() is m.truth() and not m.truth().flags.writeable  # computed once, read-only
+    calls = []
+    assert m.cached("k", lambda: calls.append(1) or [1]) is m.cached(
+        "k", lambda: calls.append(1) or [2]
+    )
+    assert calls == [1]  # the second request reused the first result
     ids = [m.frame.item_ids[j] for j in (7, 3, 250)]
     assert np.array_equal(m.values(ids, [m.systems[4]])[0], m.scores[4, [7, 3, 250]])
     sub = m.subset(systems=m.systems[5:8], item_ids=ids)

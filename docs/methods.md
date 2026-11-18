@@ -52,6 +52,9 @@ Rules:
   `exclude`, unless the selector restricts itself further.
 - Put anything needed to reproduce or explain the choice in `meta` (seed, configuration,
   weights for the estimator).
+- Work that depends only on the history (a clustering, a fitted model, a choice of probes)
+  should go through `history.cached(key, compute)`, so that it is done once per history and
+  not once per replication of a replay.
 
 A quick one-off needs no class: `Custom(function)` wraps a function taking
 `(frame, n, history, rng, exclude)` that returns a list of ids or a `Part`.

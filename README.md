@@ -5,8 +5,10 @@ Requires Python 3.12 or newer; `.python-version` selects 3.12 for local developm
 
 **Status.** Working today: dataset download and conversion, the result cache, the core
 interfaces for methods (item frame, score matrix, splits, selections, estimators), simple
-random sampling with confidence intervals, and replay of a method on cached results. The
-[Wiki](#wiki) section explains them. The history-based subsetting methods and the Inspect
+random sampling with confidence intervals, BestRand, anchor points (two implementations), and
+replay of a method on cached results, with a first
+[report](reports/bestrand_coverage/index.html) built from saved replications. The
+[Wiki](#wiki) section explains them. The tinyBenchmarks-style method (IRT) and the Inspect
 integration are not implemented yet.
 
 ## Quickstart
@@ -405,8 +407,8 @@ earlier selectors (`exclude`).
 clusters items on thousands of past systems. Selectors that learn from past systems declare
 `needs_history = True`, so a missing history fails early with a clear message.
 
-**How.** `SRS` is described [below](#simple-random-sampling-srs-srsmean). Two reference
-selectors also exist:
+**How.** `SRS` and `BestRand` are described below ([SRS](#simple-random-sampling-srs-srsmean),
+[BestRand](#bestrand-bestrand)). Two reference selectors also exist:
 
 - `FixedIds(ids)` takes a given list, as take-all items.
 - `Custom(function)` wraps any function `(frame, n, history, rng, exclude)` that returns a
@@ -438,6 +440,7 @@ interval with its level and standard error. `interval_kind` says what the interv
 |---|---|---|
 | `design` | over the random choice of items, with no modelling assumptions | a random sample |
 | `model` | only if a fitted model is right | an IRT-based interval |
+| `assumed` | only if the items behave like a simple random sample, which they were not | the SRS formula applied to BestRand's items |
 | `none` | there is no interval | anchor points today |
 
 The label is there because intervals of different kinds look alike in a table but deserve
@@ -520,12 +523,169 @@ formula is applied to one system at a time. This is the baseline for giving the 
 methods an interval: it is valid, but it doesn't yet use predictions to make the interval
 narrower.
 
+### BestRand: `BestRand`
+
+**What.** A selector that draws many random subsets and keeps the one on which a few known
+systems score most like they do on a larger random pool. For a budget of n items:
+
+1. Draw a pool of min(4n, N) items at random.
+2. Take a few *probe* systems from the history (5 by default) and compute each one's mean score
+   on the pool.
+3. Draw 128 candidate subsets of n items from the pool, each at random.
+4. Keep the candidate whose probe means are closest to the pool's, by the sum over probes of
+   squared differences.
+
+The estimate for a new system is the plain mean of its scores on the kept items (`Mean`). The
+method is from Ling et al., [arXiv 2611.00883](https://arxiv.org/abs/2611.00883).
+
+**Why.** A random subset is right on average but can be unlucky, for example by holding too
+many easy items. If a few systems with known scores come out wrong on a subset, a new system
+probably will too, so the probes let us discard unlucky subsets. Nothing is fitted, and the
+probes only need scores on the pool, not on the whole task.
+
+In survey terms this is a balanced sample obtained by rejective sampling: of 128 simple random
+samples, keep the one best balanced on a few auxiliary variables, the probes' scores.
+
+**How.** `Method("bestrand", (BestRand(),), Mean())` in code, planned with the history:
+`method.plan(frame, 200, history=history, rng=rng)`. In a config:
+
+```yaml
+- name: bestrand
+  selectors: [{kind: bestrand, probes: 5, probe_choice: score, pool_multiplier: 4, candidates: 128}]
+  estimator: {kind: mean}
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `probes` | 5 | How many history systems to use as probes. `null` uses all of them |
+| `probe_choice` | `score` | How they are picked: `score` spaces them evenly over the range of scores, as the paper's data does; `rank` spaces them evenly over the ranking; `random` draws them |
+| `pool_multiplier` | 4 | The pool holds this many times n items |
+| `candidates` | 128 | How many random subsets of the pool are compared |
+
+**What it returns.** A point estimate, with `interval_kind = "none"`. The kept items are
+recorded as take-all items: they were chosen by a search, so an item's chance of being included
+is unknown, and the interval of a simple random sample doesn't apply.
+
+**What if its items are treated as a simple random sample anyway?** `SRSMean(assume_srs=True)`
+applies the SRS interval to BestRand's items and labels it `assumed`. In replay that interval
+covers the truth more often than its nominal level: averaged over the 10 leaderboard tasks with binary scores, at n = 200 a nominal 95% t interval covers 93.9% for a real simple random sample, 96.3% for BestRand with 5 probes and 97.1% with 50 probes.
+The interval is wider than it needs to be because BestRand's errors are smaller than the SRS
+standard error says. This is a measurement on these systems, not a guarantee. The full report,
+with methods, figures and tables, is `reports/bestrand_coverage/index.html`.
+
+A valid interval is available today by spending part of the budget on a random sample of the other
+items: `Method("bestrand+srs", (BestRand(), SRS()), SRSMean())`, planned with one size per
+selector, such as `[150, 50]`. BestRand's items then count exactly and the sample covers the
+rest (see [above](#simple-random-sampling-srs-srsmean)).
+
+**Checked against the reference implementation.** With the reference's data, split and random
+streams, our code selects exactly the same items in all 720 cases of its test fixture
+(12 benchmarks, 6 budgets, 10 seeds). `scripts/check_bestrand_reference.py` reruns this, and a
+test covers 240 of the cases.
+
+**On the cached data.** With 5 probes, BestRand's squared error on the 11 leaderboard tasks is lower than
+simple random sampling's by a factor of 1.08 to 2.30 (median 1.28), and the error of an unlucky
+subset (95th percentile over replications) drops by 3% to 55%. More probes help:
+the median factor is 1.46 with 50 probes and 1.57 with 500. These numbers come from a random
+split of systems, which flatters methods that learn from history. See
+[docs/bestrand_results.md](docs/bestrand_results.md).
+
+### Anchor points: `AnchorPointsOriginal`, `AnchorPointsScoreVector`, `WeightedMean`
+
+**What.** Choose n items that each stand for a cluster of items that behave alike across past
+systems. Each anchor carries a weight, its cluster's share of the task. A new system's score is
+estimated by the weighted mean of its scores on the anchors (`WeightedMean`): the score it would
+get if every item scored like its anchor.
+
+There are two implementations, chosen by name in the config.
+
+| | `anchor_points_original` | `anchor_points_score_vector` |
+|---|---|---|
+| Follows | Vivek et al. (EACL 2024), the "Anchor Points Weighted" routine of the official code | The "anchor points" baseline of tinyBenchmarks (Maia Polo et al., ICML 2024) |
+| An item is described by | its scores on the source systems | the same |
+| Two items are alike when | their scores are correlated across the source systems: distance 1 − Pearson correlation, which ignores an item's level and spread | their score vectors are close: Euclidean distance, in which level counts |
+| Clustering | k-medoids, so the anchors are items | k-means, then the item nearest each centre |
+| An item belongs to | the anchor it is most correlated with | its k-means cluster |
+| `sources` (default) | 10, as in the paper | 300 |
+| `trials` (default) | 1, as in the official code | 5, as in tinyBenchmarks |
+
+**Why two.** They answer "which items are alike" differently, and both have a case. Correlation
+groups items that move together even when one is much harder than the other. That suits the
+paper's aim, which is to rank systems with a handful of items. Euclidean distance also asks for
+similar difficulty, which matters when the weighted mean is meant to match the actual score.
+
+**How.**
+
+```yaml
+- name: anchors-original
+  selectors: [{kind: anchor_points_original, sources: 10, trials: 1}]
+  estimator: {kind: weighted_mean}
+- name: anchors-score-vector
+  selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+  estimator: {kind: weighted_mean}
+```
+
+| Option | Meaning |
+|---|---|
+| `sources` | How many history systems describe each item, drawn at random for every selection. `null` uses all of them |
+| `trials` | How many random starts of the clustering to run; the best is kept |
+
+**How faithful they are.** Both were written from the authors' code, not from descriptions of
+it, and tests rebuild each one's steps independently on small data. For the original, our
+k-medoids search reaches the same objective values as FasterPAM, the package the official code
+calls, on four test problems. Four things had to be decided that the authors' data never raised:
+
+- **Identical items.** Items with the same scores on every source system are clustered once,
+  with a count. The result is unchanged and large tasks become fast.
+- **More anchors than distinct patterns.** With 10 binary source systems there are at most 1,024
+  distinct score patterns, often far fewer. When the budget exceeds that number, every pattern
+  is its own cluster and the extra anchors are spread over the patterns in proportion to their
+  size, sharing the pattern's weight.
+- **Items with no variation.** An item every source system got right (or wrong) has no
+  correlation with anything. All-right items are treated as one group, all-wrong items as
+  another, and both as unrelated to every other item.
+- **Distinct anchors.** tinyBenchmarks takes the item nearest each centre even when two centres
+  share it. Here the second centre takes the next nearest unused item, so n distinct items come
+  back.
+
+**Intervals.** By default there is none: the anchors were chosen by clustering. Setting
+`assume_srs: true` on `weighted_mean` attaches one anyway, labelled `assumed`, so that replay
+can show how it behaves:
+
+```text
+estimate = Σ wᵢ yᵢ
+variance = s² × Σ wᵢ² × (1 − n / N)        s² = n / (n − 1) × Σ wᵢ (yᵢ − estimate)²
+```
+
+It treats the anchors as independent draws with unequal weights. With equal weights it is
+exactly the interval of a simple random sample. Only `t` and `z` are available, because the
+exact and Wilson intervals need a count of right answers. Pairing the anchors with
+`srs_mean` and `assume_srs: true` instead ignores the weights and offers all four.
+
+**Replications.** Given a history, the anchors are fixed up to the draw of source systems and
+the random start of the clustering. So a replication of these methods is a new draw and a new
+start, and far fewer are needed than for a random sample. A method entry in a study config can
+set its own number: `replications: 20`.
+
+**On the cached data.** Neither version beats simple random sampling across budgets. Over the 11 leaderboard tasks, the
+score-vector version's median efficiency is 2.29 at n = 25 and 1.90 at n = 50, but 1.02 at n = 200 and
+0.79 at n = 500, and it is biased. The original at the paper's 10 sources beats simple random
+sampling only at n = 25 (1.31), which is the range the paper studied. Both rank systems
+better than simple random sampling at n = 25, and the score-vector version at every budget. The forced interval is either about twice as wide as it
+needs to be or, where the method is biased, covers as little as 53%. See
+[docs/anchor_points_results.md](docs/anchor_points_results.md).
+
 ### Replay: `replay`, `summarise`
 
 **What.** `replay(method, targets, budgets, history=..., replications=1000)` pretends to
 evaluate every target system many times. For each budget and replication it lets the method
 choose items, looks up the targets' scores on them, and records the error of each estimate and
 whether its interval contained the truth. `summarise` turns that into one row per budget.
+
+A replay can be kept: `result.save(path)` writes every replication to one compressed file and
+`ReplayResult.load(path)` reads it back. From a saved replay, `efficient_evals.evaluate.coverage`
+rebuilds the interval a simple random sample would get, for any of the four interval types and
+any confidence level, so one run answers questions about all of them.
 
 Each target system is still estimated on its own, against its own true score. The summary is
 the only place where systems are pooled, and what it pools is the errors: it describes how
@@ -554,8 +714,10 @@ print(format_summary(summarise(result)))
 |---|---|
 | `bias`, `bias_se` | Mean error, and its Monte Carlo standard error |
 | `mae`, `rmse` | Mean absolute error and root mean squared error |
+| `mae_p95` | 95th percentile over replications of the mean absolute error across targets: how bad an unlucky selection is |
 | `srs_rmse` | The RMSE that the mean of a simple random sample of the same size has in theory |
 | `efficiency` | (`srs_rmse` / `rmse`)². Above 1 means the method beats simple random sampling at that budget |
+| `tau`, `tau_se` | Kendall's tau between estimated and true scores across the target systems, averaged over replications: how well the method ranks systems. 1 means the same order as the truth |
 | `coverage`, `coverage_se` | Share of intervals containing the truth |
 | `coverage_p05` | 5th percentile over targets of each target's own coverage; it shows whether a few systems are badly served |
 | `width` | Mean interval width |
@@ -643,10 +805,11 @@ output: reports/replay_example.csv
 |---|---|
 | `tasks` | Cached tasks. `context` may be partial, as long as it picks out one cached version |
 | `split` | `kind` (`random`, `chronological`, `top_score`), `targets` (a share or a count), `seed`, `max_targets` |
-| `budgets` | Numbers of items to evaluate per system |
+| `budgets` | Items to evaluate per system. Whole numbers are counts; numbers with a decimal point are shares of the task (`0.05` is 5%) |
 | `replications`, `level`, `seed` | Repetitions per budget, confidence level, random seed |
-| `methods` | Each as in [Methods from a config](#methods-from-a-config-build_method). The interval is an option of the estimator |
+| `methods` | Each as in [Methods from a config](#methods-from-a-config-build_method). The interval is an option of the estimator. A method may add `replications` to use its own number |
 | `output` | Optional CSV with one row per task, method and budget |
+| `save_replications` | Optional folder that receives every replication: one file per task and method, plus `index.json` with the config |
 
 **Why.** Every choice that affects a number is in one file, so a config plus the cache
 reproduces a result exactly, and changing the interval or the budgets is a one-line edit. A
@@ -671,7 +834,7 @@ also run on it, so they need no downloaded data.
 
 | Piece | Status |
 |---|---|
-| BestRand, anchor points, tinyBenchmarks-style selection | next |
+| tinyBenchmarks-style selection and estimators (IRT) | next |
 | IRT fitting (through `py-irt`, the `irt` extra) | with the tinyBenchmarks-style method |
 | Full study harness: config-driven runs, results tables, plots | alongside the methods |
 | Inspect adapter (the runner for live systems) | planned |
@@ -684,18 +847,18 @@ To add a selector or an estimator of your own, see [docs/methods.md](docs/method
 ```text
 src/efficient_evals/
   data/       # result cache; item frame, score matrix, splits, simulated data
-  select/     # parts, selections, the selector interface; SRS, FixedIds, Custom
-  estimate/   # results, the estimator interface; Mean, SRSMean, interval formulas
+  select/     # parts, selections, the selector interface; SRS, BestRand, anchor points, FixedIds, Custom
+  estimate/   # results, the estimator interface; Mean, SRSMean, WeightedMean, interval formulas
   method.py   # Method (selectors + estimator) and Plan
   registry.py # build a method from a config dict
   models/     # IRT fitting and ability estimation
-  evaluate/   # replay and its summary; studies driven by a YAML config
+  evaluate/   # replay and its summary; studies driven by a YAML config; coverage from saved replays
   adapters/   # framework integrations; Inspect imports belong here
 configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies
-reports/      # summary tables written by studies
-scripts/      # fetch_*.py, build_cache.py, replay.py, summarize_v0.py, check_bestrand_vs_faq.py
+reports/      # summary tables written by studies; bestrand_coverage/index.html, a full report
+scripts/      # fetch_*.py, build_cache.py, replay.py, report_bestrand_coverage.py, check_bestrand_reference.py, ...
 tests/        # automated tests
-docs/         # methods.md: how to add a selector or an estimator; srs_results.md
+docs/         # methods.md: how to add a selector or an estimator; results notes per method
 data/         # local datasets and cache, excluded from git
 ```
 

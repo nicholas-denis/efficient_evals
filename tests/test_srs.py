@@ -264,6 +264,11 @@ def test_bad_scores_are_rejected() -> None:
         plan.estimate(np.array([np.nan] + [1.0] * 9))
     with pytest.raises(ValueError, match=r"\[0, 1\]"):
         plan.estimate(np.array([1.5] + [1.0] * 9))
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        plan.estimate(np.array([-0.001] + [1.0] * 9))
+    # rounding noise just outside the range is accepted (it occurs in real data)
+    noisy = plan.estimate(np.array([1.0000000000000004, -1e-12] + [0.5] * 8))
+    assert noisy.estimate == pytest.approx(0.5)
     with pytest.raises(ValueError, match="per system"):
         plan.estimate_many(np.ones((3, 9)))
 

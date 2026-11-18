@@ -1,6 +1,7 @@
 """Studies driven by a config: validation, context lookup, what is run, and what is written."""
 
 import csv
+import json
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ from efficient_evals.evaluate import (
     run_study,
     summarise,
 )
+from efficient_evals.evaluate.study import resolve_budgets
 from efficient_evals.registry import build_method
 
 BINARY = {"harness": "sim-a", "score": "correctness"}
@@ -105,7 +107,11 @@ def test_load_study_from_yaml(tmp_path: Path) -> None:
 def test_shipped_configs_are_valid() -> None:
     folder = Path(__file__).resolve().parents[1] / "configs"
     names = sorted(p.name for p in folder.glob("replay_*.yaml"))
-    assert names == ["replay_example.yaml", "replay_srs_all_tasks.yaml"]
+    assert {
+        "replay_example.yaml",
+        "replay_srs_all_tasks.yaml",
+        "replay_bestrand_all_tasks.yaml",
+    } <= set(names)
     for name in names:
         config = load_study(folder / name)
         assert config.methods and config.tasks
@@ -209,6 +215,103 @@ def test_unsuitable_methods_and_budgets_are_skipped_with_a_reason(cache_dir: Pat
     too_big = StudyConfig.model_validate(base_config(cache_dir, budgets=[1000]))
     (nothing,) = run_study(too_big)
     assert nothing.summaries == () and list(nothing.skipped) == ["budget 1000"]
+
+
+def test_budgets_as_counts_and_shares(cache_dir: Path) -> None:
+    assert resolve_budgets([50, 0.1, 0.5], 300) == [50, 30, 150]
+    assert resolve_budgets([0.02, 0.05], 1319) == [26, 66]  # rounded to the nearest item
+    assert resolve_budgets([0.001], 300) == [1]  # never below one item
+    assert resolve_budgets([30, 0.1, 400, 1.0], 300) == [30, 300]  # repeats and oversize dropped
+    config = StudyConfig.model_validate(
+        base_config(
+            cache_dir,
+            budgets=[0.1, 60],
+            tasks=[{"task": "quiz", "context": BINARY}, {"task": "essay"}],
+        )
+    )
+    assert isinstance(config.budgets[0], float) and isinstance(config.budgets[1], int)
+    quiz, essay = run_study(config)
+    assert sorted({r.n for r in quiz.summaries}) == [30, 60]  # 10% of 300 items
+    assert sorted({r.n for r in essay.summaries}) == [12, 60]  # 10% of 120 items
+    for bad in ([0.0], [1.5], [-0.2]):
+        with pytest.raises(ValidationError):
+            StudyConfig.model_validate(base_config(cache_dir, budgets=bad))
+
+
+def test_a_history_based_method_runs_from_a_config(cache_dir: Path) -> None:
+    bestrand = {
+        "name": "bestrand",
+        "selectors": [{"kind": "bestrand", "probes": 5, "candidates": 16}],
+        "estimator": {"kind": "mean"},
+    }
+    config = StudyConfig.model_validate(
+        base_config(cache_dir, methods=[bestrand, srs("srs-t", "t")], budgets=[30], replications=30)
+    )
+    (result,) = run_study(config)
+    by_name = {row.method: row for row in result.summaries}
+    assert by_name["bestrand"].coverage is None and by_name["srs-t"].coverage is not None
+    assert by_name["bestrand"].rmse > 0 and by_name["bestrand"].mae_p95 >= by_name["bestrand"].mae
+    assert by_name["bestrand"].srs_rmse == by_name["srs-t"].srs_rmse  # same targets, same theory
+
+
+def test_an_interrupted_study_resumes_from_saved_replays(
+    cache_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import efficient_evals.evaluate.study as study
+
+    folder, out = cache_dir / "replays", cache_dir / "reports" / "s.csv"
+    settings = base_config(
+        cache_dir,
+        tasks=[{"task": "quiz", "context": BINARY}, {"task": "essay"}],
+        methods=[srs("srs-t", "t")],
+        save_replications=str(folder),
+        output=str(out),
+    )
+    first = run_study(StudyConfig.model_validate(settings))
+
+    calls = []
+    real_replay = study.replay
+
+    def counting(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        calls.append(args[0].name)  # type: ignore[attr-defined]
+        return real_replay(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(study, "replay", counting)
+    lines: list[str] = []
+    again = run_study(StudyConfig.model_validate(settings), progress=lines.append)
+    assert calls == [] and sum("reusing saved replications" in line for line in lines) == 2
+    assert [r.summaries for r in again] == [r.summaries for r in first]
+
+    # any change to the settings means the saved replay no longer applies
+    run_study(StudyConfig.model_validate({**settings, "seed": 99}))
+    assert calls == ["srs-t", "srs-t"]
+    calls.clear()
+    run_study(StudyConfig.model_validate({**settings, "seed": 99, "budgets": [20]}))
+    assert calls == ["srs-t", "srs-t"]
+    # a replay whose note is missing (the run died while writing it) is computed again
+    calls.clear()
+    next(folder.glob("quiz-*.npz.json")).unlink()
+    run_study(StudyConfig.model_validate({**settings, "seed": 99, "budgets": [20]}))
+    assert calls == ["srs-t"]
+
+
+def test_outputs_are_written_after_every_task(cache_dir: Path) -> None:
+    """If a later task fails, the tasks already finished are on disk."""
+    folder, out = cache_dir / "replays", cache_dir / "reports" / "partial.csv"
+    settings = base_config(
+        cache_dir,
+        tasks=[{"task": "quiz", "context": BINARY}, {"task": "not-cached"}],
+        methods=[srs("srs-t", "t")],
+        save_replications=str(folder),
+        output=str(out),
+    )
+    with pytest.raises(KeyError, match="not in the cache"):
+        run_study(StudyConfig.model_validate(settings))
+    with out.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert {r["task"] for r in rows} == {"quiz"} and len(rows) == 2
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+    assert [e["task"] for e in index["replays"]] == ["quiz"]
 
 
 def test_summary_is_written_as_csv(cache_dir: Path) -> None:

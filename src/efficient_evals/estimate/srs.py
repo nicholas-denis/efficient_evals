@@ -37,6 +37,7 @@ from efficient_evals.select.srs import SRS_DESIGN
 
 from .base import (
     FloatArray,
+    IntervalKind,
     Result,
     Results,
     ScoreTypeError,
@@ -49,6 +50,49 @@ if TYPE_CHECKING:
     from efficient_evals.data.matrix import ScoreMatrix
 
 IntervalMethod = Literal["t", "z", "exact", "wilson"]
+INTERVALS: tuple[IntervalMethod, ...] = ("t", "z", "exact", "wilson")
+
+
+def srs_total_bounds(
+    mean: FloatArray,
+    se: FloatArray,
+    n: int,
+    pool: int,
+    *,
+    interval: IntervalMethod,
+    level: float = 0.95,
+    fpc: bool = True,
+    successes: npt.NDArray[np.int64] | None = None,
+) -> tuple[FloatArray, FloatArray]:
+    """Confidence bounds on the total score of a pool, from a simple random sample of n of it.
+
+    mean       sample mean, one entry per system
+    se         standard error of the sample mean (already with or without the FPC); used by
+               the "t" and "z" intervals
+    successes  number of right answers in the sample; needed by "exact" and "wilson", which
+               are for binary scores
+    Returns (low, high) for the pool total, each between 0 and `pool`. Divide by the pool size
+    for bounds on the mean. Bounds of the "exact" interval with the FPC are whole numbers.
+    """
+    if interval in ("t", "z"):
+        if interval == "t":
+            quantile = float(stats.t.ppf(0.5 + level / 2, n - 1))
+        else:
+            quantile = float(stats.norm.ppf(0.5 + level / 2))
+        half = quantile * se
+        return np.clip(pool * (mean - half), 0.0, pool), np.clip(pool * (mean + half), 0.0, pool)
+    if successes is None:
+        raise ScoreTypeError(f"the '{interval}' interval needs binary scores; use interval='t'")
+    if interval == "exact" and fpc:
+        k_low, k_high = hypergeometric_bounds(pool, n, level)
+        return k_low[successes].astype(np.float64), k_high[successes].astype(np.float64)
+    if interval == "exact":
+        p_low, p_high = clopper_pearson(successes, n, level)
+    elif interval == "wilson":
+        p_low, p_high = wilson(successes, n, level, pool=pool if fpc else None)
+    else:
+        raise ValueError(f"unknown interval '{interval}'; use 't', 'z', 'exact' or 'wilson'")
+    return pool * p_low, pool * p_high
 
 
 @dataclass(frozen=True)
@@ -56,14 +100,16 @@ class _FittedSRSMean:
     selection: Selection
     interval: IntervalMethod
     fpc: bool
+    sampled: int  # r: how many of the chosen items are treated as the random sample (the last r)
+    pool: int  # how many items that sample is taken to represent
+    kind: IntervalKind
 
     def estimate_many(
         self, scores: npt.ArrayLike, *, level: float = 0.95, method: str = ""
     ) -> Results:
         sel = self.selection
         values = check_score_matrix(scores, sel)
-        sample_part = sel.parts[-1]
-        r, pool, big_n = sample_part.n, sample_part.pool_size, sel.N
+        r, pool, big_n = self.sampled, self.pool, sel.N
         c = sel.n - r
         fixed_total = values[:, :c].sum(axis=1)
         sample = values[:, c:]
@@ -76,30 +122,23 @@ class _FittedSRSMean:
         else:
             se_sample = np.full(len(values), np.nan)
 
-        # bounds on the total score of the pool the sample was drawn from
-        if self.interval in ("t", "z"):
-            if self.interval == "t":
-                quantile = float(stats.t.ppf(0.5 + level / 2, r - 1))
-            else:
-                quantile = float(stats.norm.ppf(0.5 + level / 2))
-            half = quantile * se_sample
-            low = np.clip(pool * (mean - half), 0.0, pool)
-            high = np.clip(pool * (mean + half), 0.0, pool)
-        else:
+        successes = None
+        if self.interval in ("exact", "wilson"):
             if not np.all((sample == 0) | (sample == 1)):
                 raise ScoreTypeError(
                     f"the '{self.interval}' interval needs binary scores; use interval='t'"
                 )
-            x = np.rint(sample.sum(axis=1)).astype(np.int64)
-            if self.interval == "exact" and self.fpc:
-                k_low, k_high = hypergeometric_bounds(pool, r, level)
-                low, high = k_low[x].astype(np.float64), k_high[x].astype(np.float64)
-            elif self.interval == "exact":
-                p_low, p_high = clopper_pearson(x, r, level)
-                low, high = pool * p_low, pool * p_high
-            else:
-                p_low, p_high = wilson(x, r, level, pool=pool if self.fpc else None)
-                low, high = pool * p_low, pool * p_high
+            successes = np.rint(sample.sum(axis=1)).astype(np.int64)
+        low, high = srs_total_bounds(
+            mean,
+            se_sample,
+            r,
+            pool,
+            interval=self.interval,
+            level=level,
+            fpc=self.fpc,
+            successes=successes,
+        )
 
         return Results(
             estimate=estimate,
@@ -108,7 +147,7 @@ class _FittedSRSMean:
             method=method or "srs",
             lower=(fixed_total + low) / big_n,
             upper=(fixed_total + high) / big_n,
-            interval_kind="design",
+            interval_kind=self.kind,
             level=level,
             se=None if r < 2 else pool / big_n * se_sample,
             details={
@@ -117,6 +156,7 @@ class _FittedSRSMean:
                 "sampled": r,
                 "pool": pool,
                 "take_all": c,
+                "assumed_srs": self.kind == "assumed",
             },
         )
 
@@ -142,21 +182,29 @@ class SRSMean:
     fpc
       Apply the finite-population correction. Keep it on when the target is the score on
       these N items; turn it off when the items stand for a larger population of questions.
+    assume_srs
+      Apply the same formulas to a selection that was NOT a simple random sample (anchor
+      points, BestRand, a fixed list), as if it had been one of n items from the whole frame.
+      The result is labelled `interval_kind = "assumed"`: nothing guarantees its coverage. It
+      exists to measure, in replay, how such an interval behaves. Single-part selections only.
 
-    Handles a simple random sample of the whole frame, and a simple random sample of what
-    take-all parts left: take-all items count with their exact scores.
+    Without `assume_srs` it handles a simple random sample of the whole frame, and a simple
+    random sample of what take-all parts left: take-all items count with their exact scores.
     """
 
     interval: IntervalMethod = "t"
     fpc: bool = True
+    assume_srs: bool = False
 
     def __post_init__(self) -> None:
-        if self.interval not in ("t", "z", "exact", "wilson"):
+        if self.interval not in INTERVALS:
             raise ValueError(
                 f"unknown interval '{self.interval}'; use 't', 'z', 'exact' or 'wilson'"
             )
 
     def supports(self, selection: Selection) -> bool:
+        if self.assume_srs:
+            return len(selection.parts) == 1
         *fixed, sample = selection.parts
         return (
             all(part.kind == "take_all" for part in fixed)
@@ -169,6 +217,11 @@ class SRSMean:
     def fit(
         self, selection: Selection, frame: ItemFrame, *, history: ScoreMatrix | None
     ) -> _FittedSRSMean:
-        if self.interval in ("t", "z") and selection.parts[-1].n < 2:
+        kind: IntervalKind = "assumed" if self.assume_srs else "design"
+        if self.assume_srs:
+            sampled, pool = selection.n, selection.N
+        else:
+            sampled, pool = selection.parts[-1].n, selection.parts[-1].pool_size
+        if self.interval in ("t", "z") and sampled < 2:
             raise ValueError(f"the {self.interval} interval needs a sample of at least 2 items")
-        return _FittedSRSMean(selection, self.interval, self.fpc)
+        return _FittedSRSMean(selection, self.interval, self.fpc, sampled, pool, kind)
