@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -48,11 +49,19 @@ class SuitePlan:
         return sum(len(plan.item_ids) for plan in self.plans.values())
 
     def estimate_many(
-        self, scores: Mapping[str, npt.ArrayLike], *, level: float = 0.95
+        self,
+        scores: Mapping[str, npt.ArrayLike],
+        *,
+        level: float = 0.95,
+        known: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Results]:
         """Estimates for several systems: `scores[task]` is [system, item] in that task's order.
 
         Returns one `Results` per task, each with one estimate (and interval) per system.
+
+        known  for each task, the same systems' scores on other benchmarks,
+               {task: {other task: (positions, scores)}}; used by methods whose predictor
+               learns across benchmarks, ignored by the others
         """
         missing = [task for task in self.plans if task not in scores]
         if missing:
@@ -64,7 +73,9 @@ class SuitePlan:
         }
         if not shared:
             return {
-                task: plan.estimate_many(scores[task], level=level)
+                task: plan.estimate_many(
+                    scores[task], level=level, known=None if known is None else known.get(task)
+                )
                 for task, plan in self.plans.items()
             }
         if len(shared) != len(self.plans):

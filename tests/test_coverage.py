@@ -227,11 +227,15 @@ def test_a_study_can_save_every_replication(tmp_path: Path) -> None:
             "replications": 25,
             "seed": 1,
             "methods": [
-                {"name": "srs", "selectors": [{"kind": "srs"}], "estimator": {"kind": "srs_mean"}},
+                {
+                    "name": "srs",
+                    "selectors": [{"kind": "srs"}],
+                    "estimator": {"kind": "srs_mean", "interval": "t"},
+                },
                 {
                     "name": "bestrand",
                     "selectors": [{"kind": "bestrand", "probes": 5, "candidates": 8}],
-                    "estimator": {"kind": "srs_mean", "assume_srs": True},
+                    "estimator": {"kind": "srs_mean", "interval": "t", "assume_srs": True},
                 },
             ],
             "save_replications": str(folder),

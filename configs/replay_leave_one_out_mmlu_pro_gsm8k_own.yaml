@@ -1,0 +1,61 @@
+# Leave-one-out on the models run here through Inspect, on MMLU-Pro (1,000 questions) and GSM8K
+# (1,319). Each model with full results is held out in turn; the methods learn from a history
+# built without it, choose items, and estimate its score, which is compared with its true score.
+#
+# The history is OWN: the other models run here, and nothing downloaded. They are too few
+# for an IRT fit, so the IRT methods are left out of this arm.
+# The three arms differ in these two keys only:
+#
+#     mixed      history_strict: false, history_mix: true    replay_leave_one_out_mmlu_pro_gsm8k.yaml
+#     borrowed   history_strict: false, history_mix: false   ..._borrowed.yaml
+#     own        history_strict: true,  history_mix: false   ..._own.yaml
+#
+# Nothing is called: every score is read from the cache. A history-based fit is made once per
+# held-out model, so the IRT methods take a few minutes per model and benchmark the first time.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_leave_one_out_mmlu_pro_gsm8k_own.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/leave_one_out_own.csv --by-task
+#
+# NOT RUN YET. Experiment 1 of docs/planned_experiments.md.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+definitions: configs/benchmarks.yaml
+benchmarks: [mmlu_pro, gsm8k]
+leave_one_out: true
+history_strict: true
+history_mix: false
+
+budgets: [25, 50, 100, 200, 500]
+replications: 1000   # for methods that do not set their own
+level: 0.95
+seed: 0
+
+methods:
+  - name: srs
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-5
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+
+  # ---- the same question with predictions: the setup decides the estimator
+  - name: srs-item-mean-lambda       # difference estimator, lambda estimated (PPI++)
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: srs-curve                  # GREG; cross-fitted below 40 answers
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-item-mean-lambda  # a seed only: classic PPI, interval "assumed"
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: bestrand-srs50-curve-seed  # half seed, half random; curve fitted on the seed
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+
+output: reports/leave_one_out_own.csv
+save_replications: data/replays/leave_one_out_own

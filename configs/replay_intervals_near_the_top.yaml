@@ -1,0 +1,40 @@
+# Intervals for models that score near the top. The t interval of a random sample covered 79%
+# at n = 25 on GSM8K for models scoring above 0.9. Do the exact and Wilson intervals hold
+# their level there, and at what width? And do the intervals of the prediction-powered
+# estimators, which are t and z intervals too, behave better or worse?
+#
+# Every model run here is a target; the downloaded results are the history (only the
+# predictors use it). `srs_mean` with no interval named computes t, z, exact and Wilson from
+# the same samples, so the four are compared on identical draws.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_intervals_near_the_top.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/intervals_near_the_top.csv --by-task
+#
+# NOT RUN YET. Experiment 5 of docs/planned_experiments.md.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+definitions: configs/benchmarks.yaml
+benchmarks: [gsm8k, mmlu_pro]
+history_strict: false
+
+budgets: [25, 50, 100, 200, 500]
+replications: 1000
+level: 0.95
+seed: 0
+
+methods:
+  - name: srs                        # t, z, exact and Wilson
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean}
+  - name: srs-item-mean-lambda       # difference estimator, lambda estimated: t and z
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: srs-curve                  # GREG (cross-fitted below 40 answers): t and z
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+
+output: reports/intervals_near_the_top.csv
+save_replications: data/replays/intervals_near_the_top

@@ -27,6 +27,14 @@ is not adaptive (the item mean) gives the same row for every system. For an adap
 predictions on the items it was shown are fitted to those very scores, which matters to any
 estimator that wants an honest residual: either the predictor is shown other items than the
 ones being corrected, or the correction is cross-fitted.
+
+A fitted predictor also says how many numbers it fits to one system's answers,
+`numbers_per_system`: 2 for the difficulty curve, the number of ability dimensions for IRT,
+the rank for the factor model, one coefficient per history system for the score-vector
+regressions, 0 for a predictor that is not adaptive. The more numbers, the closer the
+predictions on the fitted items are to the scores compared with predictions on new items.
+An estimator that fits and corrects on the same answers uses it to decide when to cross-fit.
+Absent means 0.
 """
 
 from __future__ import annotations

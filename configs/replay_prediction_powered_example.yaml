@@ -1,0 +1,85 @@
+# Estimators that use predictions, on one cached task: every setup of docs/estimator_plan.md.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_prediction_powered_example.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/prediction_powered_example.csv
+#
+# NOT RUN YET. An example of the config, not a planned experiment: see
+# docs/planned_experiments.md for those.
+#
+# A method names how items are chosen (`selectors`), a predictor, and an estimator. The
+# estimator kind `prediction_powered` (or `ppi`) works out from the other two which estimator
+# the setup is; the summary's `estimator` column says which.
+#
+#   selectors      a random sample (srs); a seed chosen by another method (bestrand, anchors,
+#                  ids); or both, each with its `share` of the budget
+#   predictor      item_mean, difficulty_curve, irt, factor_model, score_vector_regression,
+#                  logistic_score_vector_regression (selected_sources needs results on other
+#                  benchmarks, which a replay does not pass on yet)
+#   predictor_fit  for a predictor that uses the system's answers: observed (GREG with a random
+#                  part), seed (fitted on the seed, corrected by the random part), cross_fit
+#   lambda         1, a number, or estimate (PPI++)
+#   intervals      t, z, ppi_paper (classic PPI only); one name, a list, or left out for all
+#
+# See configs/replay_example.yaml for the other keys.
+
+cache_dir: data/cache
+
+tasks:
+  - {task: gsm8k, context: {harness: open-llm-leaderboard-v1}}
+
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 200}
+budgets: [50, 100, 200, 500]
+replications: 200
+level: 0.95
+seed: 0
+
+methods:
+  # the reference: a random sample and its mean, with every interval that applies
+  - name: srs
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean}
+
+  # a random sample, predictions that use none of the system's answers: difference estimator
+  - name: srs-item-mean
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered}
+  - name: srs-item-mean-lambda
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+
+  # a random sample, a predictor fitted on the observed answers: GREG (cross-fitted below 40
+  # answers, because the difficulty curve fits 2 numbers per system)
+  - name: srs-curve
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+
+  # a predictor with one coefficient per history system: cross-fitted
+  - name: srs-ridge
+    replications: 50
+    selectors: [{kind: srs}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+
+  # a seed only: classic PPI, interval labelled "assumed"; the papers' interval alongside
+  - name: bestrand-item-mean
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, intervals: [t, ppi_paper]}
+
+  # a seed plus a random sample of the rest
+  - name: bestrand-srs-mean            # no predictions: the seed counts exactly
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-srs-curve-seed      # predictor fitted on the seed, corrected by the sample
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand-srs-curve-greg      # predictor fitted on everything observed: GREG
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+
+output: reports/prediction_powered_example.csv

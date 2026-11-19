@@ -1,0 +1,492 @@
+# The history experiment: which history should a method learn from when it estimates a model
+# newer than everything downloaded? Targets are the models run here through Inspect, on GSM8K
+# (1,319 questions) and MMLU-Pro (1,000).
+#
+#   H_old   the downloaded results: the Open LLM Leaderboard for GSM8K, HELM for MMLU-Pro
+#   H_new   the models run here that have full results on both benchmarks
+#
+# Ten times, 10 models of H_new are drawn as targets (`own_split`). What the methods learn from
+# is the arm:
+#
+#   borrowed       H_old only                           replay_models_run_here_borrowed.yaml
+#   own            the rest of H_new only               replay_models_run_here_own.yaml
+#   mixed          H_old and the rest of H_new          replay_models_run_here_mixed.yaml
+#   mixed, focus   the same, with every draw of 300     replay_models_run_here_mixed_focus.yaml
+#                  history models taken mostly from     (GSM8K only: HELM has 68 systems, so
+#                  the top of H_old's ranking           there is nothing to focus on MMLU-Pro)
+#
+# In the mixed arms the rest of H_new is always part of a draw of history models; the draw of
+# the others is from H_old.
+#
+# Within each split every method chooses its items 100 times (20 times for methods with an
+# IRT model, a factor model or anchor points), so each row summarises 10 x 10 targets x that
+# many item draws. The same splits are used in every arm and on both benchmarks.
+#
+# The methods, at n = 30 and n = 100 items:
+#   1. references     each way of choosing items, with the plain mean and every interval
+#   2. random sample  with each predictor: predictions alone (plug-in; for IRT that is p-IRT),
+#                     corrected by the sample (the setup decides the estimator), and gp-IRT
+#   3. a seed only    the same with BestRand, IRT anchors ("tiny") and score-vector anchor
+#                     points in place of the random sample; corrected = cross-PPI, "assumed"
+#   4. seed + 50      each seed plus a random sample of 50 of the remaining items (80 and 150
+#                     items in all): the mean, and each predictor fitted on the seed, fitted
+#                     on everything observed, and uncorrected
+# The random-sample methods are also run at 80 and 150 items, so that block 4 can be compared
+# with spending the same total differently. Efficiency is always against a simple random
+# sample of the number of items a method actually used.
+#
+# Every method reports every interval that applies. The summary's `estimator` column says
+# which estimator a prediction-powered method resolved to.
+#
+# THIS ARM: borrowed. The rest of H_new is not used.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_models_run_here_borrowed.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/models_run_here_borrowed.csv --by-task
+#
+# NOT RUN YET. See docs/planned_experiments.md.
+
+cache_dir: data/cache
+definitions: configs/benchmarks.yaml
+benchmarks: [gsm8k, mmlu_pro]
+
+# the pool H_new: full results on both benchmarks, minus the models named
+pool_benchmarks: [gsm8k, mmlu_pro]
+exclude_models:
+  # two models whose MMLU-Pro answers are right but in a form the scorer marks wrong
+  - gemini/gemini-3.1-flash-lite   # writes "ANSWER: $B"
+  - gemini/gemini-2.5-flash        # writes "The final answer is $\boxed{B}$"
+own_split: {targets: 10, splits: 10, seed: 0}
+history_strict: false
+history_mix: false
+
+budgets: [30, 100]
+replications: 100   # item draws per split, for methods that do not set their own
+level: 0.95
+seed: 0
+
+methods:
+  # ================= 1. references: each way of choosing items, with the plain mean
+  - name: srs
+    replications: 100
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean}
+  - name: tiny
+    replications: 20
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt}
+    estimator: {kind: srs_mean, assume_srs: true}
+  - name: bestrand
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: srs_mean, assume_srs: true}
+  - name: anchors
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    estimator: {kind: srs_mean, assume_srs: true}
+
+  # ================= 2. a random sample with each predictor (also at 80 and 150 items)
+  - name: srs-p-irt
+    replications: 20
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    estimator: {kind: p_irt, irt: *irt, assume_srs: true}
+  - name: srs-gp-irt
+    replications: 20
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    estimator: {kind: gp_irt, irt: *irt, assume_srs: true}
+  - name: srs-irt
+    replications: 20
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: srs-factor-plug-in
+    replications: 20
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: srs-factor
+    replications: 20
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: srs-ridge-plug-in
+    replications: 100
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: srs-ridge
+    replications: 100
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: srs-curve-plug-in
+    replications: 100
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: srs-curve
+    replications: 100
+    budgets: [30, 80, 100, 150]
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+
+  # ================= 3. a seed only, with each predictor: intervals labelled "assumed"
+  - name: bestrand-p-irt
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: p_irt, irt: *irt, assume_srs: true}
+  - name: bestrand-gp-irt
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: gp_irt, irt: *irt, assume_srs: true}
+  - name: bestrand-irt
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-factor-plug-in
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: bestrand-factor
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-ridge-plug-in
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: bestrand-ridge
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-curve-plug-in
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: bestrand-curve
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: tiny-p-irt
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: p_irt, irt: *irt, assume_srs: true}
+  - name: tiny-gp-irt
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: gp_irt, irt: *irt, assume_srs: true}
+  - name: tiny-irt
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: tiny-factor-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: tiny-factor
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: tiny-ridge-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: tiny-ridge
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: tiny-curve-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: tiny-curve
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: anchors-p-irt
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    estimator: {kind: p_irt, irt: *irt, assume_srs: true}
+  - name: anchors-gp-irt
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    estimator: {kind: gp_irt, irt: *irt, assume_srs: true}
+  - name: anchors-irt
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: anchors-factor-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: anchors-factor
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: anchors-ridge-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: anchors-ridge
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: anchors-curve-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: anchors-curve
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+
+  # ================= 4. a seed plus a random sample of 50 of the remaining items
+  - name: bestrand+50-mean
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    estimator: {kind: srs_mean}
+  - name: bestrand+50-irt-seed
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand+50-irt
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: bestrand+50-irt-plug-in
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: plug_in}
+  - name: bestrand+50-factor-seed
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand+50-factor
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: bestrand+50-factor-plug-in
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: bestrand+50-ridge-seed
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand+50-ridge
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: bestrand+50-ridge-plug-in
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: bestrand+50-curve-seed
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand+50-curve
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: bestrand+50-curve-plug-in
+    replications: 100
+    selectors: [{kind: bestrand, probes: 5}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: tiny+50-mean
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    estimator: {kind: srs_mean}
+  - name: tiny+50-irt-seed
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny+50-irt
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: tiny+50-irt-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: plug_in}
+  - name: tiny+50-factor-seed
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny+50-factor
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: tiny+50-factor-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: tiny+50-ridge-seed
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny+50-ridge
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: tiny+50-ridge-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: tiny+50-curve-seed
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny+50-curve
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: tiny+50-curve-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: anchors+50-mean
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    estimator: {kind: srs_mean}
+  - name: anchors+50-irt-seed
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: anchors+50-irt
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: anchors+50-irt-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: plug_in}
+  - name: anchors+50-factor-seed
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: anchors+50-factor
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: anchors+50-factor-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: plug_in}
+  - name: anchors+50-ridge-seed
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: anchors+50-ridge
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+  - name: anchors+50-ridge-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: plug_in}
+  - name: anchors+50-curve-seed
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: anchors+50-curve
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: anchors+50-curve-plug-in
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  # a random sample as the seed: the predictor is fitted on it and the 50 others correct it.
+  # (Its other rows would be a random sample of 80 or 150 items, which block 2 already has.)
+  - name: srs+50-irt-seed
+    replications: 20
+    selectors: [{kind: srs, as_seed: true}, {kind: srs, n: 50}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: srs+50-factor-seed
+    replications: 20
+    selectors: [{kind: srs, as_seed: true}, {kind: srs, n: 50}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: srs+50-ridge-seed
+    replications: 100
+    selectors: [{kind: srs, as_seed: true}, {kind: srs, n: 50}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: srs+50-curve-seed
+    replications: 100
+    selectors: [{kind: srs, as_seed: true}, {kind: srs, n: 50}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+
+output: reports/models_run_here_borrowed.csv
+save_replications: data/replays/models_run_here_borrowed

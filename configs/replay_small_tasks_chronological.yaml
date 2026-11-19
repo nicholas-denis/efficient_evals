@@ -1,0 +1,94 @@
+# Realistic splits, the chronological arm: the newest 30% of systems are the targets and the
+# methods learn from the older 70%. Only the three leaderboard v2 tasks have dates for their
+# systems (the targets date from 21 January to 15 March 2025). Systems without a date are
+# dropped: none on GPQA, 47 on MATH level 5, 53 on MuSR.
+#
+# The same methods as the random and top-score splits of these tasks
+# (configs/replay_tinybenchmarks_small_tasks.yaml and ..._top_score.yaml), plus a short list
+# of prediction-powered methods.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_small_tasks_chronological.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/small_tasks_chronological.csv --by-task
+#
+# NOT RUN YET. Experiment 3 of docs/planned_experiments.md.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+
+tasks:
+  - {task: gpqa, context: {harness: open-llm-leaderboard-v2}}
+  - {task: math_level5, context: {harness: open-llm-leaderboard-v2}}
+  - {task: musr, context: {harness: open-llm-leaderboard-v2}}
+
+split: {kind: chronological, targets: 0.3, max_targets: 400}
+budgets: [25, 50, 100, 200, 500]
+replications: 1000   # for methods that do not set their own
+level: 0.95
+seed: 0
+
+methods:
+  # ---- the subsetting methods of the earlier studies
+  - name: srs
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-5
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: anchors-score-vector-300
+    replications: 20
+    selectors: [{kind: anchor_points_score_vector, sources: 300, trials: 5}]
+    estimator: {kind: weighted_mean, assume_srs: true}
+  - name: tiny-mean            # IRT anchors, then only the mean of their scores
+    replications: 20
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt}
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: tiny-weighted
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: weighted_mean, assume_srs: true}
+  - name: tiny-p-irt
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: p_irt, assume_srs: true}
+  - name: tiny-gp-irt
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    estimator: {kind: gp_irt, assume_srs: true}
+  - name: srs-p-irt
+    replications: 20
+    selectors: [{kind: srs}]
+    estimator: {kind: p_irt, irt: *irt, assume_srs: true}
+
+  # ---- the same question with predictions: the setup decides the estimator
+  - name: srs-item-mean-lambda       # difference estimator, lambda estimated (PPI++)
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: srs-curve                  # GREG; cross-fitted below 40 answers
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-item-mean-lambda  # a seed only: classic PPI, interval "assumed"
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: bestrand-srs50-curve-seed  # half seed, half random; curve fitted on the seed
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: srs-irt                    # GREG or cross-fitted, by the dimension the fit chose
+    replications: 20
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: tiny-srs50-irt-seed        # IRT anchors as the seed, ability fitted on them
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+
+output: reports/small_tasks_chronological.csv
+save_replications: data/replays/small_tasks_chronological

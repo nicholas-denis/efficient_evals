@@ -212,7 +212,7 @@ def test_item_weights_from_a_study_config(tmp_path: Path) -> None:
                         {
                             "name": "srs-t",
                             "selectors": [{"kind": "srs"}],
-                            "estimator": {"kind": "srs_mean"},
+                            "estimator": {"kind": "srs_mean", "interval": "t"},
                         },
                         {
                             "name": "srs-exact",
@@ -222,7 +222,7 @@ def test_item_weights_from_a_study_config(tmp_path: Path) -> None:
                         {
                             "name": "bestrand",
                             "selectors": [{"kind": "bestrand"}],
-                            "estimator": {"kind": "srs_mean", "assume_srs": True},
+                            "estimator": {"kind": "srs_mean", "interval": "t", "assume_srs": True},
                         },
                     ],
                     "save_replications": str(tmp_path / "replays"),

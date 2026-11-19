@@ -1,0 +1,93 @@
+# How the history systems are drawn, arm 2b: the models run here as targets on mmlu_pro,
+# the downloaded results as history. An IRT model is fitted on history systems drawn
+# evenly (uniform), mostly from one part of the ranking (focus), or on all of them.
+# The history does not depend on the target, so all models share one replay.
+#
+# HELM has only 68 systems, so the uniform draw of 300 already uses them all and there is
+# no separate 'all' arm. The first models run here sat between the 44th and 99th percentile
+# of HELM's systems, so the focus is at 0.8 with two widths; recompute the percentiles for
+# every model run here before reading anything into the result.
+# The fourth arm, 'mixed' (the models run here always in the fit), is experiment 1's mixed
+# config: compare with its tiny-p-irt and srs-p-irt rows.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_history_draw_models_run_here_mmlu_pro.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/history_draw_models_run_here_mmlu_pro.csv --by-task
+#
+# NOT RUN YET. Experiment 2b of docs/planned_experiments.md.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+definitions: configs/benchmarks.yaml
+benchmarks: [mmlu_pro]
+history_strict: false
+
+budgets: [25, 50, 100, 200, 500]
+replications: 1000   # for methods that do not set their own
+level: 0.95
+seed: 0
+
+methods:
+  - name: srs
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  # ---- uniform
+  - name: tiny-p-irt-uniform
+    replications: 100
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt_uniform {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt}
+    estimator: {kind: p_irt, assume_srs: true}
+  - name: srs-p-irt-uniform
+    replications: 100
+    selectors: [{kind: srs}]
+    estimator: {kind: p_irt, irt: *irt_uniform, assume_srs: true}
+  - name: srs-irt-uniform           # the same model as a predictor, corrected by the sample
+    replications: 100
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt_uniform}
+    estimator: {kind: prediction_powered}
+  # ---- focus-015
+  - name: tiny-p-irt-focus-015
+    replications: 100
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt_focus_015 {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt, focus: {at: 0.8, width: 0.15, floor: 0.1}}
+    estimator: {kind: p_irt, assume_srs: true}
+  - name: srs-p-irt-focus-015
+    replications: 100
+    selectors: [{kind: srs}]
+    estimator: {kind: p_irt, irt: *irt_focus_015, assume_srs: true}
+  - name: srs-irt-focus-015           # the same model as a predictor, corrected by the sample
+    replications: 100
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt_focus_015}
+    estimator: {kind: prediction_powered}
+  # ---- focus-030
+  - name: tiny-p-irt-focus-030
+    replications: 100
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt_focus_030 {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt, focus: {at: 0.8, width: 0.30, floor: 0.1}}
+    estimator: {kind: p_irt, assume_srs: true}
+  - name: srs-p-irt-focus-030
+    replications: 100
+    selectors: [{kind: srs}]
+    estimator: {kind: p_irt, irt: *irt_focus_030, assume_srs: true}
+  - name: srs-irt-focus-030           # the same model as a predictor, corrected by the sample
+    replications: 100
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt_focus_030}
+    estimator: {kind: prediction_powered}
+  # ---- BestRand draws its probes from the history too
+  - name: bestrand-5
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: bestrand-5-focus
+    selectors: [{kind: bestrand, probes: 5, focus: {at: 0.8, width: 0.15, floor: 0.1}}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+
+output: reports/history_draw_models_run_here_mmlu_pro.csv
+save_replications: data/replays/history_draw_models_run_here_mmlu_pro

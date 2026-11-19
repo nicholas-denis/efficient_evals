@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History experiment: results</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface-1: #fcfcfb; --text-primary: #0b0b0b; --text-secondary: #52514e;
+  --muted: #898781; --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
+  --pole-high: #2a78d6; --pole-low: #e34948; --pole-mid: #f0efec;
+  --wash: rgba(11,11,11,0.04); --warn-bg: #fff3d6; --warn-ink: #5a3d00;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface-1: #1a1a19; --text-primary: #f0efec; --text-secondary: #c3c2b7;
+    --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --pole-high: #3987e5; --pole-low: #e66767; --pole-mid: #383835;
+    --wash: rgba(255,255,255,0.05); --warn-bg: #3a2c00; --warn-ink: #ffe2a0;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface-1: #1a1a19; --text-primary: #f0efec; --text-secondary: #c3c2b7;
+  --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  --pole-high: #3987e5; --pole-low: #e66767; --pole-mid: #383835;
+  --wash: rgba(255,255,255,0.05); --warn-bg: #3a2c00; --warn-ink: #ffe2a0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text-primary);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px 80px; }
+h1 { font-size: 28px; line-height: 1.2; margin: 28px 0 6px; }
+h2 { font-size: 21px; margin: 44px 0 6px; padding-top: 12px; border-top: 1px solid var(--grid); }
+h3 { font-size: 16px; margin: 22px 0 6px; }
+p { margin: 8px 0; max-width: 78ch; } .lede { color: var(--text-secondary); }
+ul { margin: 6px 0; padding-left: 20px; max-width: 78ch; } li { margin: 3px 0; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
+#banner { display: none; background: var(--warn-bg); color: var(--warn-ink); padding: 10px 16px;
+  font-weight: 600; text-align: center; position: sticky; top: 0; z-index: 30; }
+#failure { display: none; background: #d03b3b; color: #fff; padding: 10px 16px; white-space: pre-wrap; }
+.filters { position: sticky; top: 0; z-index: 20; background: var(--page);
+  border-bottom: 1px solid var(--grid); padding: 10px 0; display: flex; flex-wrap: wrap;
+  gap: 8px 22px; align-items: center; }
+.filters.under-banner { top: 41px; }
+.control { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  background: var(--surface-1); }
+.seg button { font: inherit; font-size: 13px; padding: 5px 11px; border: 0; background: transparent;
+  color: var(--text-secondary); cursor: pointer; border-right: 1px solid var(--border); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); }
+.seg button:focus-visible, th button:focus-visible { outline: 2px solid var(--series-1); outline-offset: -2px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; margin: 14px 0; }
+.card > h3 { margin-top: 0; } .caption { color: var(--text-secondary); font-size: 13.5px; max-width: 90ch; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.tile .value { font-size: 24px; font-weight: 600; } .tile .label { color: var(--text-secondary); font-size: 13px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 14px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-secondary); margin: 4px 0 2px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.key.hollow { background: transparent !important; border: 2px solid var(--text-secondary); }
+svg { display: block; max-width: 100%; } svg text { font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--text-secondary); }
+svg .tick { fill: var(--muted); font-variant-numeric: tabular-nums; } svg .group { fill: var(--text-primary); font-weight: 600; }
+svg .rowlabel { fill: var(--text-primary); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13px; width: 100%; }
+th, td { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child, th.text, td.text { text-align: left; }
+th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
+th button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+tr.grouphead td { font-weight: 600; background: var(--wash); text-align: left; }
+td.heat { color: var(--text-primary); min-width: 62px; }
+details { margin-top: 8px; } summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+.tip { position: fixed; z-index: 50; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12.5px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.18); max-width: 340px; }
+.tip .title { color: var(--text-secondary); margin-bottom: 4px; }
+.tip .line { display: flex; gap: 8px; align-items: baseline; } .tip .line b { font-variant-numeric: tabular-nums; }
+.tip .stroke { width: 12px; height: 3px; border-radius: 2px; display: inline-block; flex: none; align-self: center; }
+.status td:nth-child(n+2) { text-align: left; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
+input[type="search"], select { font: inherit; font-size: 13px; padding: 5px 8px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); }
+.small { font-size: 13px; color: var(--text-secondary); }
+@media (max-width: 520px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div id="banner">MADE-UP NUMBERS: this page was built with --demo to test the layout. Nothing on it is a result.</div>
+<div id="failure"></div>
+<div class="wrap">
+  <h1>History experiment: results</h1>
+  <p class="lede" id="subtitle"></p>
+
+  <div class="filters" id="filters"></div>
+
+  <section id="intro">
+    <h2>1. What was run</h2>
+    <div id="intro-text"></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="card"><h3>What has finished</h3><div class="scroll"><table class="status" id="status"></table></div>
+      <p class="caption">An arm that is still running shows the methods saved so far. Figures draw whatever exists.</p></div>
+    <div class="card"><h3>How to read the four measures</h3>
+      <ul>
+        <li><b>MAE</b>: mean absolute error of the estimate, in score units (0.01 is one point).</li>
+        <li><b>Efficiency</b>: (error of a simple random sample of the same number of items ÷ error of the method)², from root mean squared errors. 1.5 means as accurate as a random sample 1.5 times as large; below 1 means worse than a random sample.</li>
+        <li><b>Coverage</b>: the share of the method's 95% intervals that contain the true score. It should be near 95%.</li>
+        <li><b>Width</b>: the mean width of those intervals. An interval that covers 99% at twice the width is not a good interval.</li>
+      </ul>
+      <p class="caption">A filled dot is an interval that rests on the random choice of items (<i>design</i>). A hollow dot is an interval computed as if the items had been a random sample when they were not (<i>assumed</i>): nothing guarantees it. Whiskers are ±2 Monte Carlo standard errors: the noise of the item draws for these models, not the uncertainty about other models.</p>
+    </div>
+  </section>
+
+  <section id="sec-selectors">
+    <h2>2. Ways of choosing items, with the plain mean</h2>
+    <p class="lede">No predictor here: each selector chooses n items and the estimate is their mean. This sets the stage: how much does the choice of items alone buy, and can its interval be trusted?</p>
+    <div class="grid2">
+      <div class="card"><h3>Error of the estimate</h3><div id="sel-mae"></div><div id="sel-mae-table"></div></div>
+      <div class="card"><h3>Efficiency against a random sample</h3><div id="sel-eff"></div><div id="sel-eff-table"></div></div>
+    </div>
+    <div class="card"><h3 id="sel-cov-title">Coverage of each interval</h3>
+      <div class="control" id="sel-cov-control"></div>
+      <div class="grid2" id="sel-cov"></div><div id="sel-cov-table"></div>
+      <p class="caption">One panel per interval. For a random sample these are design-based; for the other selectors they are the same formulas applied as if the items were a random sample.</p></div>
+    <div class="card"><h3>Read-out</h3><ul id="sel-findings"></ul>
+      <p class="caption">Computed from the numbers shown above, for the benchmark and history selected.</p></div>
+  </section>
+
+  <section id="sec-methods">
+    <h2>3. For one way of choosing items: every predictor and estimator</h2>
+    <p class="lede">Fix the selector and compare what is done with the scores. "Plug-in" is the predictions with no correction; "corrected" lets the setup decide the estimator (difference, GREG, cross-fitted, cross-PPI).</p>
+    <div class="filters" style="position:static;border:0;padding:6px 0" id="methods-controls"></div>
+    <div class="card"><h3 id="methods-title"></h3><div id="methods-plot"></div><div id="methods-table"></div>
+      <p class="caption" id="methods-caption"></p></div>
+  </section>
+
+  <section id="sec-rank">
+    <h2>4. Every method, ranked</h2>
+    <p class="lede">One row per method, budget, benchmark and history. Click a column heading to sort; click again to reverse. "Worth in random items" is items used × efficiency: the size of the random sample that would be as accurate.</p>
+    <div class="filters" style="position:static;border:0;padding:6px 0" id="rank-controls"></div>
+    <div class="card"><h3>Efficiency against coverage</h3><div id="rank-scatter"></div>
+      <p class="caption">Each dot is one row of the table below. The useful corner is the upper right: more accurate than a random sample (above 1) with an interval that holds its level (at or right of 95%). Methods with no interval are not drawn.</p></div>
+    <div class="card"><div class="small" id="rank-count"></div><div class="scroll" style="max-height:640px;overflow-y:auto"><table id="rank-table"></table></div></div>
+  </section>
+
+  <section id="sec-history">
+    <h2>5. Which history: borrowed, own, mixed, focused</h2>
+    <p class="lede">The same method under each history. Rows are methods, columns are histories. The own arm has no IRT model and no factor model, so those rows are empty there.</p>
+    <div class="filters" style="position:static;border:0;padding:6px 0" id="history-controls"></div>
+    <div class="card"><h3 id="history-title"></h3><div class="scroll"><table id="history-table"></table></div>
+      <p class="caption" id="history-caption"></p></div>
+  </section>
+
+  <section id="sec-extra">
+    <h2>6. A seed alone, or a seed plus 50 random items</h2>
+    <p class="lede">Coverage is that of the interval chosen at the top of the page. Adding a random sample to a seed buys a design-based interval. It costs 50 items. Each dot is compared with a random sample of the same total number of items, so a method that merely keeps up with the extra items stays at 1.</p>
+    <div class="filters" style="position:static;border:0;padding:6px 0" id="extra-controls"></div>
+    <div class="grid2">
+      <div class="card"><h3>Efficiency</h3><div id="extra-eff"></div></div>
+      <div class="card"><h3 id="extra-cov-title">Coverage</h3><div id="extra-cov"></div></div>
+    </div>
+    <div id="extra-table" class="card"></div>
+  </section>
+
+  <section id="notes">
+    <h2>7. Limits</h2>
+    <ul>
+      <li>Two benchmarks and about thirty models. The number of distinct models, not the number of item draws, limits how far any of this generalises.</li>
+      <li>On GSM8K the models score between about 0.91 and 0.98. Near the ceiling a random sample is already accurate and normal-theory intervals are known to struggle.</li>
+      <li>Every estimate is for one model on one benchmark. Nothing is pooled over benchmarks; where a figure shows one benchmark, the other is one click away.</li>
+      <li>The Monte Carlo standard errors describe the item draws for these models only.</li>
+    </ul>
+    <p class="small" id="footer"></p>
+  </section>
+</div>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+window.onerror = function (message, source, line) {
+  var box = document.getElementById('failure');
+  box.style.display = 'block';
+  box.textContent = 'The page failed to build: ' + message + ' (line ' + line + ')';
+};
+const DATA = /*__DATA__*/null;
+
+// ---------------------------------------------------------------- small helpers
+const $ = (id) => document.getElementById(id);
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) node.append(kid);
+  return node;
+}
+function s(tag, attrs, ...kids) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'text') node.textContent = v; else if (v !== null && v !== undefined) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid) node.append(kid);
+  return node;
+}
+const has = (x) => x !== null && x !== undefined && !Number.isNaN(x);
+const f4 = (x) => has(x) ? x.toFixed(4) : '–';
+const f2 = (x) => has(x) ? x.toFixed(2) : '–';
+const pct = (x) => has(x) ? (100 * x).toFixed(1) + '%' : '–';
+const signed = (x) => has(x) ? (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(4) : '–';
+const ARM = Object.fromEntries(DATA.arms.map((a) => [a.key, a.label]));
+const BENCH = Object.fromEntries(DATA.benchmarks.map((b) => [b.key, b.label]));
+const SELECTORS = DATA.selectors, PREDICTORS = DATA.predictors;
+const INTERVALS = ['t', 'z', 'exact', 'wilson'].filter((name) => DATA.rows.some((r) => r.interval === name));
+const HOW_ORDER = ['mean', 'p-IRT', 'gp-IRT', 'plug-in', 'corrected, fitted on seed', 'corrected'];
+function describe(name) {
+  const m = DATA.methods[name];
+  if (!m) return name;
+  const what = m.predictor === 'none' ? 'Mean' : PREDICTORS[m.predictor] + ': ' + m.how;
+  return what;
+}
+function fullName(name) {
+  const m = DATA.methods[name];
+  if (!m) return name;
+  return SELECTORS[m.selector] + (m.extra ? ' + 50 random' : '') + ' · ' + describe(name);
+}
+const state = {
+  task: DATA.benchmarks[0].key,
+  arm: (DATA.arms.find((a) => DATA.rows.some((r) => r.arm === a.key)) || DATA.arms[0]).key,
+  interval: 't', rankEvery: false,
+  covMeasure: 'coverage', selector: 'srs', measure: 'efficiency', pair: '30,100',
+  rankScope: 'selected', rankBudget: 'all', rankSelector: 'all', rankDesign: false, rankText: '',
+  rankSort: 'efficiency', rankDir: -1, historyMeasure: 'efficiency', historyBudget: 100, extraBudget: 100,
+};
+// A link can set the starting view: analysis.html#interval=wilson&selector=bestrand&measure=coverage
+for (const part of location.hash.slice(1).split('&')) {
+  const [key, value] = part.split('=').map(decodeURIComponent);
+  if (!(key in state) || value === undefined) continue;
+  state[key] = typeof state[key] === 'number' ? Number(value) : typeof state[key] === 'boolean' ? value === 'true' : value;
+}
+// what the items a method used are worth: the size of the random sample that would be as accurate
+for (const r of DATA.rows) r.equiv = has(r.efficiency) ? Math.round(r.n_used * r.efficiency) : null;
+const rows = (filter) => DATA.rows.filter(filter);
+const here = (r) => r.task === state.task && r.arm === state.arm;
+// every interval of a method at a budget, under one key
+const INDEX = new Map();
+for (const r of DATA.rows) {
+  const key = r.task + '|' + r.arm + '|' + r.method + '|' + r.n;
+  if (!INDEX.has(key)) INDEX.set(key, []);
+  INDEX.get(key).push(r);
+}
+// The row of a method with the interval chosen at the top of the page. Error, efficiency and
+// bias do not depend on the interval; coverage and width do. A method that has no such
+// interval keeps its accuracy and has no coverage or width (`missing`).
+function chosen(list) {
+  const hit = list.find((r) => r.interval === state.interval);
+  if (hit) return hit;
+  const base = list.find((r) => r.main) || list[0];
+  return Object.assign({}, base, {coverage: null, coverage_se: null, coverage_p05: null, width: null, kind: '', interval: '', missing: list.some((r) => r.interval)});
+}
+function find(method, n, extra) {
+  const list = INDEX.get((extra && extra.task || state.task) + '|' + (extra && extra.arm || state.arm) + '|' + method + '|' + n);
+  return list ? chosen(list) : undefined;
+}
+const intervalText = (r) => (r.interval ? r.interval + ', ' + r.kind : (r.missing ? 'no ' + state.interval + ' interval' : 'none'));
+
+// ---------------------------------------------------------------- tooltip
+const tip = $('tip');
+function showTip(event, title, lines) {
+  tip.replaceChildren(h('div', {class: 'title', text: title}));
+  for (const line of lines) {
+    const row = h('div', {class: 'line'});
+    if (line.color) row.append(h('span', {class: 'stroke', style: 'background:' + line.color}));
+    row.append(h('b', {text: line.value}), h('span', {text: line.label}));
+    tip.append(row);
+  }
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  let x = event.clientX + 14, y = event.clientY + 14;
+  if (x + box.width > window.innerWidth - 8) x = event.clientX - box.width - 14;
+  if (y + box.height > window.innerHeight - 8) y = event.clientY - box.height - 14;
+  tip.style.left = Math.max(8, x) + 'px'; tip.style.top = Math.max(8, y) + 'px';
+}
+const hideTip = () => { tip.hidden = true; };
+
+// ---------------------------------------------------------------- controls
+function segmented(label, options, current, choose) {
+  const seg = h('div', {class: 'seg', role: 'group', 'aria-label': label});
+  for (const [value, text] of options) {
+    seg.append(h('button', {type: 'button', 'aria-pressed': String(String(value) === String(current)), text,
+      onclick: () => choose(value)}));
+  }
+  return h('div', {class: 'control'}, h('span', {text: label}), seg);
+}
+
+// ---------------------------------------------------------------- scales
+function niceTicks(min, max, count) {
+  const span = max - min || 1, raw = span / Math.max(1, count);
+  const power = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((v) => v >= raw) || 10 * power;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) ticks.push(Math.round(v / step) * step);
+  return ticks;
+}
+function scaleFor(values, axis, left, right) {
+  let low = Math.min(...values), high = Math.max(...values);
+  if (axis.ref !== undefined) { low = Math.min(low, axis.ref); high = Math.max(high, axis.ref); }
+  if (axis.kind === 'log') {
+    low = Math.max(low, 0.02); high = Math.max(high, low * 1.5);
+    const lo = Math.log2(low) - 0.2, hi = Math.log2(high) + 0.2;
+    // round ratios; when the range is wide, keep only the powers of two
+    let ticks = [0.03, 0.05, 0.1, 0.125, 0.2, 0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 16, 32]
+      .filter((v) => Math.log2(v) >= lo && Math.log2(v) <= hi);
+    if (ticks.length > 7) ticks = ticks.filter((v) => Number.isInteger(Math.log2(v)));
+    return {x: (v) => left + (Math.log2(Math.max(v, 0.02)) - lo) / (hi - lo) * (right - left), ticks,
+      label: (v) => String(v)};
+  }
+  if (axis.domain) {
+    const [a, b] = axis.domain;
+    return {x: (v) => left + (v - a) / (b - a || 1) * (right - left), ticks: niceTicks(a, b, 5).filter((t) => t >= a && t <= b),
+      label: axis.fmt || ((v) => String(+v.toFixed(4)))};
+  }
+  if (axis.zero) low = Math.min(low, 0);
+  if (axis.max !== undefined) high = Math.min(Math.max(high, axis.maxAtLeast || high), axis.max);
+  const pad = (high - low || 0.01) * 0.08;
+  low = axis.zero ? 0 : low - pad; high = axis.max !== undefined ? Math.min(axis.max, high + pad) : high + pad;
+  const ticks = niceTicks(low, high, 5);
+  return {x: (v) => left + (v - low) / (high - low) * (right - left), ticks, label: axis.fmt || ((v) => String(+v.toFixed(4)))};
+}
+
+// ---------------------------------------------------------------- dot plot with whiskers
+// spec: {groups: [{title, rows: [{label, points: [{series, x, lo, hi, hollow, text, extra}] }]}],
+//        series: [{label}], axis: {label, kind, ref, refLabel, fmt, zero, max}}
+function dotPlot(host, spec) {
+  host.replaceChildren();
+  const all = [];
+  for (const g of spec.groups) for (const r of g.rows) for (const p of r.points) {
+    if (has(p.x)) all.push(p.x, has(p.lo) ? p.lo : p.x, has(p.hi) ? p.hi : p.x);
+  }
+  if (!all.length) { host.append(h('p', {class: 'caption', text: 'No results for this selection yet.'})); return; }
+  const hollow = spec.groups.some((g) => g.rows.some((r) => r.points.some((p) => p.hollow)));
+  if (spec.series.length > 1 || hollow) {
+    const legend = h('div', {class: 'legend'});
+    if (spec.series.length > 1) spec.series.forEach((one, i) => legend.append(
+      h('span', {}, h('i', {class: 'key', style: 'background:var(--series-' + (i + 1) + ')'}), one.label)));
+    if (hollow) legend.append(h('span', {}, h('i', {class: 'key hollow'}), 'assumed interval (hollow)'));
+    host.append(legend);
+  }
+  const width = Math.max(420, Math.floor(host.getBoundingClientRect().width) || 560);
+  const longest = Math.max(...spec.groups.flatMap((g) => g.rows.map((r) => r.label.length)), 8);
+  const labelWidth = Math.min(Math.max(120, longest * 6.4 + 10), width * 0.5);
+  const left = labelWidth + 8, right = width - 18, rowHeight = 24, headHeight = 24;
+  let height = 8;
+  for (const g of spec.groups) height += (g.title ? headHeight : 0) + g.rows.length * rowHeight + 6;
+  const bottom = height; height += 38;
+  const scale = scaleFor(all, spec.axis, left, right);
+  const svg = s('svg', {width, height, viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': spec.axis.label});
+  for (const t of scale.ticks) {
+    svg.append(s('line', {x1: scale.x(t), x2: scale.x(t), y1: 4, y2: bottom, stroke: 'var(--grid)', 'stroke-width': 1}));
+    svg.append(s('text', {x: scale.x(t), y: bottom + 15, 'text-anchor': 'middle', class: 'tick', text: scale.label(t)}));
+  }
+  if (spec.axis.ref !== undefined) {
+    svg.append(s('line', {x1: scale.x(spec.axis.ref), x2: scale.x(spec.axis.ref), y1: 4, y2: bottom, stroke: 'var(--text-secondary)', 'stroke-width': 1}));
+    if (spec.axis.refLabel) svg.append(s('text', {x: scale.x(spec.axis.ref) + 4, y: 12, class: 'tick', text: spec.axis.refLabel}));
+  }
+  svg.append(s('text', {x: (left + right) / 2, y: bottom + 32, 'text-anchor': 'middle', text: spec.axis.label}));
+  const count = spec.series.length, spread = count > 1 ? Math.min(6, 12 / count) : 0;
+  let y = 8;
+  for (const g of spec.groups) {
+    if (g.title) { svg.append(s('text', {x: 0, y: y + 16, class: 'group', text: g.title})); y += headHeight; }
+    for (const r of g.rows) {
+      const mid = y + rowHeight / 2;
+      const band = s('rect', {x: 0, y, width, height: rowHeight, fill: 'transparent', tabindex: 0});
+      const wash = s('rect', {x: 0, y, width, height: rowHeight, fill: 'transparent'});
+      const label = s('text', {x: labelWidth, y: mid + 4, 'text-anchor': 'end', class: 'rowlabel', text: r.label});
+      svg.append(wash, label);
+      for (const p of r.points) {
+        if (!has(p.x)) continue;
+        const cy = mid + (p.series - (count - 1) / 2) * spread, color = 'var(--series-' + (p.series + 1) + ')';
+        if (has(p.lo) && has(p.hi)) svg.append(s('line', {x1: scale.x(p.lo), x2: scale.x(p.hi), y1: cy, y2: cy, stroke: color, 'stroke-width': 2, 'stroke-linecap': 'round', opacity: 0.55}));
+        svg.append(s('circle', {cx: scale.x(p.x), cy, r: 6.5, fill: 'var(--surface-1)'}));
+        svg.append(s('circle', {cx: scale.x(p.x), cy, r: p.hollow ? 3.5 : 4.5, fill: p.hollow ? 'var(--surface-1)' : color, stroke: color, 'stroke-width': p.hollow ? 2 : 0}));
+      }
+      const lines = r.points.filter((p) => has(p.x)).map((p) => ({color: 'var(--series-' + (p.series + 1) + ')',
+        value: p.text, label: (spec.series[p.series] ? spec.series[p.series].label : '') + (p.extra ? ' · ' + p.extra : '')}));
+      const show = (event) => { wash.setAttribute('fill', 'var(--wash)'); showTip(event, (g.title ? g.title + ' · ' : '') + r.label, lines); };
+      band.addEventListener('pointermove', show);
+      band.addEventListener('focus', () => { const b = band.getBoundingClientRect(); show({clientX: b.left + labelWidth, clientY: b.top}); });
+      const leave = () => { wash.setAttribute('fill', 'transparent'); hideTip(); };
+      band.addEventListener('pointerleave', leave); band.addEventListener('blur', leave);
+      svg.append(band);  // transparent and on top, so the whole row is the hover target
+      y += rowHeight;
+    }
+    y += 6;
+  }
+  host.append(svg);
+}
+function tableOf(host, head, body, open) {
+  const table = h('table');
+  table.append(h('tr', {}, head.map((c, i) => h('th', {class: i === 0 ? 'text' : '', text: c}))));
+  for (const row of body) {
+    if (row.group) { table.append(h('tr', {class: 'grouphead'}, h('td', {colspan: head.length, text: row.group}))); continue; }
+    table.append(h('tr', {}, row.map((c, i) => h('td', {class: i === 0 ? 'text' : '', text: c}))));
+  }
+  const box = h('details', open ? {open: ''} : {}, h('summary', {text: 'Table'}), h('div', {class: 'scroll'}, table));
+  host.replaceChildren(box);
+}
+function point(series, row, measure) {
+  if (!row) return {series, x: null};
+  if (measure === 'mae') return {series, x: row.mae, lo: row.mae - 2 * row.mae_se, hi: row.mae + 2 * row.mae_se, text: f4(row.mae), extra: '± ' + f4(2 * row.mae_se)};
+  if (measure === 'efficiency') return {series, x: row.efficiency, text: f2(row.efficiency), extra: row.n_used + ' items'};
+  if (measure === 'bias') return {series, x: row.bias, lo: row.bias - 2 * row.bias_se, hi: row.bias + 2 * row.bias_se, text: signed(row.bias)};
+  if (measure === 'width') return {series, x: row.width, hollow: row.kind === 'assumed', text: f4(row.width), extra: row.interval + ' interval, ' + row.kind};
+  return {series, x: row.coverage, lo: has(row.coverage) ? row.coverage - 2 * row.coverage_se : null,
+    hi: has(row.coverage) ? Math.min(1, row.coverage + 2 * row.coverage_se) : null, hollow: row.kind === 'assumed',
+    text: pct(row.coverage), extra: row.interval ? row.interval + ' interval, ' + row.kind : 'no interval'};
+}
+// which intervals exist where; shown wherever coverage or width depends on the choice
+const INTERVAL_NOTE = () => 'Coverage and width are those of the ' + state.interval + ' interval, chosen at the top of the page. '
+  + 'Error, efficiency and bias do not depend on the interval. Not every method has every interval: the exact and Wilson intervals '
+  + 'are for the plain mean of right/wrong scores only; the prediction-powered estimators have t and z; p-IRT and gp-IRT were run with t only; '
+  + 'a plug-in estimate has none. A method without the chosen interval shows no dot.';
+const AXES = {
+  mae: {label: 'Mean absolute error (score units)', zero: true},
+  efficiency: {label: 'Efficiency (log scale); 1 = a random sample of the same size', kind: 'log', ref: 1},
+  coverage: {label: 'Coverage of the 95% interval', ref: 0.95, refLabel: '95%', max: 1, fmt: (v) => Math.round(v * 100) + '%'},
+  width: {label: 'Mean interval width (score units)', zero: true},
+  bias: {label: 'Mean error (estimate − truth)', ref: 0},
+};
+
+// ---------------------------------------------------------------- section 1
+function renderIntro() {
+  const d = DATA.design, level = Math.round(d.level * 100);
+  $('subtitle').textContent = 'Which history should a method learn from when it estimates a model newer than everything downloaded, '
+    + 'and which combination of item selection, predictor and estimator does best there? Built ' + DATA.generated + '.';
+  const text = $('intro-text');
+  text.replaceChildren(
+    h('p', {text: 'Targets are the models we ran ourselves through Inspect ("H_new"), on GSM8K and MMLU-Pro. ' + d.splits
+      + ' times, ' + d.targets + ' of them are drawn as targets. A method chooses a few items using only its history, the targets\' stored scores on those items are looked up, '
+      + 'and each target gets an estimate of its score on the whole benchmark, which is compared with its true score. No model is called.'}),
+    h('p', {text: 'What a method may learn from is the arm: the downloaded results only ("H_old": the Open LLM Leaderboard for GSM8K, HELM for MMLU-Pro), '
+      + 'the other models we ran only, both together, or both with every draw of 300 history models taken mostly from the top of H_old\'s ranking.'}),
+    h('p', {text: 'A method is a way of choosing items (a random sample, BestRand, IRT anchors, anchor points; alone or followed by 50 random items), '
+      + 'optionally a predictor of item scores (IRT, factor model, score-vector regression, difficulty curve), and an estimator. Budgets are '
+      + d.budgets.join(' and ') + ' items; random samples are also run at 80 and 150 for comparison with the "+ 50" methods. Intervals are at ' + level + '%.'}));
+  const tiles = $('tiles'); tiles.replaceChildren();
+  const fact = DATA.facts[state.task] || {};
+  const add = (value, label) => tiles.append(h('div', {class: 'tile'}, h('div', {class: 'value', text: String(value)}), h('div', {class: 'label', text: label})));
+  add(fact.pool || '–', 'models in the pool');
+  add(d.splits + ' × ' + d.targets, 'splits × targets per split');
+  add(fact.items ? fact.items.toLocaleString('en-US') : '–', 'items in ' + (BENCH[state.task] || ''));
+  add(Object.keys(DATA.methods).length, 'methods');
+  add(DATA.arms.length, 'histories');
+  const status = $('status'); status.replaceChildren(h('tr', {}, ['History', ...DATA.benchmarks.map((b) => b.label), 'History systems (' + (BENCH[state.task] || '') + ')'].map((c) => h('th', {class: 'text', text: c}))));
+  for (const arm of DATA.arms) {
+    const cells = DATA.benchmarks.map((b) => {
+      const st = arm.status[b.key];
+      if (!st) return 'not part of this arm';
+      return st.done + ' of ' + st.expected + ' methods' + (st.done >= st.expected ? ' · complete' : st.done ? ' · partial (' + st.source + ')' : ' · nothing yet');
+    });
+    const size = fact.history && fact.history[arm.key];
+    status.append(h('tr', {}, [arm.label, ...cells, size ? size.toLocaleString('en-US') : '–'].map((c) => h('td', {class: 'text', text: c}))));
+  }
+  $('footer').textContent = 'Generated ' + DATA.generated + ' by scripts/build_analysis.py from reports/models_run_here_*.csv and data/replays/models_run_here_*/.';
+}
+
+// ---------------------------------------------------------------- section 2
+function renderSelectors() {
+  const refs = Object.keys(SELECTORS);
+  const budgets = [...new Set(rows((r) => here(r) && refs.includes(r.method)).map((r) => r.n))].sort((a, b) => a - b);
+  const groups = (measure) => budgets.map((n) => ({title: 'n = ' + n, rows: refs.filter((m) => find(m, n)).map((m) => ({label: SELECTORS[m], points: [point(0, find(m, n), measure)]}))}));
+  dotPlot($('sel-mae'), {groups: groups('mae'), series: [{label: 'MAE'}], axis: AXES.mae});
+  dotPlot($('sel-eff'), {groups: groups('efficiency'), series: [{label: 'efficiency'}], axis: AXES.efficiency});
+  const body = [];
+  for (const n of budgets) { body.push({group: 'n = ' + n}); for (const m of refs) { const r = find(m, n); if (r) body.push([SELECTORS[m], f4(r.mae), '± ' + f4(2 * r.mae_se), f2(r.efficiency), signed(r.bias), r.replications]); } }
+  tableOf($('sel-mae-table'), ['Selector', 'MAE', '± 2 SE', 'Efficiency', 'Bias', 'Draws per split'], body);
+  $('sel-eff-table').replaceChildren();
+  // coverage or width, one panel per interval
+  $('sel-cov-control').replaceChildren(segmented('Show', [['coverage', 'Coverage'], ['width', 'Width']], state.covMeasure, (v) => { state.covMeasure = v; renderSelectors(); }));
+  $('sel-cov-title').textContent = (state.covMeasure === 'coverage' ? 'Coverage' : 'Width') + ' of each interval';
+  const two = budgets.filter((n) => refs.filter((m) => find(m, n)).length > 1).slice(0, 2);
+  const names = [...new Set(rows((r) => here(r) && refs.includes(r.method) && r.interval).map((r) => r.interval))];
+  const host = $('sel-cov'); host.replaceChildren();
+  const table = [];
+  // one scale for all panels, so that they can be compared by eye
+  const shown = rows((r) => here(r) && refs.includes(r.method) && two.includes(r.n) && r.interval && has(r[state.covMeasure]));
+  const lows = shown.map((r) => (state.covMeasure === 'coverage' ? r.coverage - 2 * r.coverage_se : r.width));
+  const highs = shown.map((r) => (state.covMeasure === 'coverage' ? 1 : r.width));
+  const shared = shown.length ? (state.covMeasure === 'coverage'
+    ? [Math.max(0, Math.floor((Math.min(...lows, 0.94) - 0.01) * 20) / 20), 1]
+    : [0, Math.max(...highs) * 1.08]) : null;
+  const axis = Object.assign({}, AXES[state.covMeasure], shared ? {domain: shared} : {});
+  const panels = names.map((name) => { const panel = h('div'); host.append(h('div', {}, h('div', {class: 'small', text: name + ' interval'}), panel)); return panel; });
+  names.forEach((name, index) => {
+    const panel = panels[index];
+    const pick = (m, n) => DATA.rows.find((r) => here(r) && r.method === m && r.n === n && r.interval === name);
+    dotPlot(panel, {groups: [{rows: refs.filter((m) => two.some((n) => pick(m, n))).map((m) => ({label: SELECTORS[m], points: two.map((n, i) => point(i, pick(m, n), state.covMeasure))}))}],
+      series: two.map((n) => ({label: 'n = ' + n})), axis});
+    table.push({group: name + ' interval'});
+    for (const m of refs) for (const n of two) { const r = pick(m, n); if (r) table.push([SELECTORS[m], n, r.kind, pct(r.coverage), '± ' + pct(2 * r.coverage_se), pct(r.coverage_p05), f4(r.width)]); }
+  });
+  if (!names.length) host.append(h('p', {class: 'caption', text: 'No results for this selection yet.'}));
+  tableOf($('sel-cov-table'), ['Selector', 'n', 'Rests on', 'Coverage', '± 2 SE', 'Worst 5% of models', 'Width'], table);
+  // read-out
+  const out = $('sel-findings'); out.replaceChildren();
+  for (const n of two) {
+    const base = find('srs', n); if (!base) continue;
+    const others = refs.filter((m) => m !== 'srs' && find(m, n)).map((m) => [m, find(m, n)]);
+    if (others.length) {
+      const best = others.reduce((a, b) => (b[1].efficiency > a[1].efficiency ? b : a));
+      out.append(h('li', {text: 'At n = ' + n + ', a random sample has MAE ' + f4(base.mae) + '. The most efficient other selector is ' + SELECTORS[best[0]]
+        + ' at ' + f2(best[1].efficiency) + ' (MAE ' + f4(best[1].mae) + '); ' + others.filter((o) => o[1].efficiency > 1).length + ' of ' + others.length + ' beat a random sample.'}));
+    }
+    const cover = names.map((name) => { const r = DATA.rows.find((x) => here(x) && x.method === 'srs' && x.n === n && x.interval === name); return r ? name + ' ' + pct(r.coverage) : null; }).filter(Boolean);
+    if (cover.length) out.append(h('li', {text: 'Coverage of a random sample\'s intervals at n = ' + n + ': ' + cover.join(', ') + '.'}));
+  }
+  if (!out.children.length) out.append(h('li', {text: 'No results for this selection yet.'}));
+}
+
+// ---------------------------------------------------------------- section 3
+function methodsOf(selector, extra) {
+  return Object.keys(DATA.methods).filter((name) => DATA.methods[name].selector === selector && DATA.methods[name].extra === extra)
+    .sort((a, b) => { const x = DATA.methods[a], y = DATA.methods[b], p = Object.keys(PREDICTORS);
+      return p.indexOf(x.predictor) - p.indexOf(y.predictor) || HOW_ORDER.indexOf(x.how) - HOW_ORDER.indexOf(y.how); });
+}
+function renderMethods() {
+  const controls = $('methods-controls'); controls.replaceChildren(
+    segmented('Selector', Object.entries(SELECTORS), state.selector, (v) => { state.selector = v; renderMethods(); }),
+    segmented('Measure', [['efficiency', 'Efficiency'], ['mae', 'MAE'], ['coverage', 'Coverage'], ['width', 'Width'], ['bias', 'Bias']], state.measure, (v) => { state.measure = v; renderMethods(); }));
+  const available = [...new Set(rows((r) => here(r) && DATA.methods[r.method] && DATA.methods[r.method].selector === state.selector).map((r) => r.n))].sort((a, b) => a - b);
+  const pairs = available.length > 2 ? [['30,100', '30 and 100 items'], ['80,150', '80 and 150 items']] : null;
+  if (pairs) controls.append(segmented('Budgets', pairs, state.pair, (v) => { state.pair = v; renderMethods(); }));
+  const two = (pairs ? state.pair.split(',').map(Number) : available.slice(0, 2)).filter((n) => available.includes(n));
+  $('methods-title').textContent = SELECTORS[state.selector] + ': ' + AXES[state.measure].label.split(';')[0].split('(')[0].trim().toLowerCase() + ' of every predictor and estimator';
+  const groups = [], body = [];
+  for (const extra of [false, true]) {
+    const names = methodsOf(state.selector, extra).filter((m) => two.some((n) => find(m, n)));
+    if (!names.length) continue;
+    const title = extra ? SELECTORS[state.selector] + ' + 50 random items (budget + 50 items evaluated)' : SELECTORS[state.selector] + ' alone';
+    groups.push({title, rows: names.map((m) => ({label: describe(m), points: two.map((n, i) => point(i, find(m, n), state.measure))}))});
+    body.push({group: title});
+    for (const m of names) for (const n of two) { const r = find(m, n); if (r) body.push([describe(m), n, r.n_used, f4(r.mae), f2(r.efficiency), signed(r.bias), pct(r.coverage), f4(r.width), intervalText(r), r.estimator || '–']); }
+  }
+  dotPlot($('methods-plot'), {groups, series: two.map((n) => ({label: 'budget n = ' + n})), axis: AXES[state.measure]});
+  $('methods-caption').textContent = INTERVAL_NOTE();
+  tableOf($('methods-table'), ['Predictor and estimator', 'Budget', 'Items used', 'MAE', 'Efficiency', 'Bias', 'Coverage', 'Width', 'Interval', 'Resolved to'], body);
+}
+
+// ---------------------------------------------------------------- section 4
+const RANK_COLUMNS = [
+  ['method', 'Method', (r) => fullName(r.method), true], ['arm', 'History', (r) => ARM[r.arm], true], ['task', 'Benchmark', (r) => BENCH[r.task], true],
+  ['n', 'Budget', (r) => r.n], ['n_used', 'Items used', (r) => r.n_used], ['mae', 'MAE', (r) => f4(r.mae)], ['efficiency', 'Efficiency', (r) => f2(r.efficiency)],
+  ['equiv', 'Worth in random items', (r) => (has(r.equiv) ? r.equiv : '–')],
+  ['coverage', 'Coverage', (r) => pct(r.coverage)], ['width', 'Width', (r) => f4(r.width)], ['bias', 'Bias', (r) => signed(r.bias)],
+  ['kind', 'Interval', (r) => intervalText(r), true], ['estimator', 'Resolved to', (r) => r.estimator || '–', true],
+];
+function rankRows() {
+  const text = state.rankText.trim().toLowerCase();
+  const candidates = state.rankEvery ? DATA.rows : [...INDEX.values()].map(chosen);
+  return candidates.filter((r) => (state.rankScope === 'all' || here(r)) && (state.rankBudget === 'all' || r.n === +state.rankBudget)
+    && (state.rankSelector === 'all' || (DATA.methods[r.method] || {}).selector === state.rankSelector) && (!state.rankDesign || r.kind === 'design')
+    && (!text || (fullName(r.method) + ' ' + r.method + ' ' + r.estimator).toLowerCase().includes(text)));
+}
+function renderRank() {
+  const controls = $('rank-controls');
+  if (!controls.children.length) {
+    const budgets = [...new Set(DATA.rows.map((r) => r.n))].sort((a, b) => a - b);
+    const search = h('input', {type: 'search', placeholder: 'Find a method…', 'aria-label': 'Find a method', oninput: (e) => { state.rankText = e.target.value; renderRank(); }});
+    controls.append(h('span', {id: 'rank-segs', style: 'display:contents'}), h('div', {class: 'control'}, search));
+    controls.dataset.budgets = budgets.join(',');
+  }
+  const segs = $('rank-segs');
+  segs.replaceChildren(
+    segmented('Rows', [['selected', 'Benchmark and history selected above'], ['all', 'All benchmarks and histories']], state.rankScope, (v) => { state.rankScope = v; renderRank(); }),
+    segmented('Budget', [['all', 'All'], ...controls.dataset.budgets.split(',').map((n) => [n, n])], state.rankBudget, (v) => { state.rankBudget = v; renderRank(); }),
+    segmented('Selector', [['all', 'All'], ...Object.keys(SELECTORS).map((k) => [k, SELECTORS[k].split(' (')[0]])], state.rankSelector, (v) => { state.rankSelector = v; renderRank(); }),
+    segmented('Intervals', [[false, 'Any'], [true, 'Design-based only']], state.rankDesign, (v) => { state.rankDesign = v === true || v === 'true'; renderRank(); }),
+    segmented('Interval rows', [[false, 'The ' + state.interval + ' interval'], [true, 'Every interval, one row each']], state.rankEvery, (v) => { state.rankEvery = v === true || v === 'true'; renderRank(); }));
+  const list = rankRows();
+  const key = state.rankSort, dir = state.rankDir;
+  list.sort((a, b) => {
+    const x = key === 'method' ? fullName(a.method) : a[key], y = key === 'method' ? fullName(b.method) : b[key];
+    if (!has(x) || x === '') return 1; if (!has(y) || y === '') return -1;
+    return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y))) * dir;
+  });
+  $('rank-count').textContent = list.length + ' rows. Sorted by ' + RANK_COLUMNS.find((c) => c[0] === key)[1].toLowerCase() + (dir < 0 ? ', largest first.' : ', smallest first.');
+  const table = $('rank-table'); table.replaceChildren();
+  table.append(h('tr', {}, h('th', {text: '#'}), RANK_COLUMNS.map(([k, label, , isText]) => h('th', {class: isText ? 'text' : '', 'aria-sort': k === key ? (dir < 0 ? 'descending' : 'ascending') : 'none'},
+    h('button', {type: 'button', text: label + (k === key ? (dir < 0 ? ' ▼' : ' ▲') : ''), onclick: () => { if (state.rankSort === k) state.rankDir = -state.rankDir; else { state.rankSort = k; state.rankDir = ['mae', 'width'].includes(k) || isText ? 1 : -1; } renderRank(); }})))));
+  list.forEach((r, i) => table.append(h('tr', {}, h('td', {text: i + 1}), RANK_COLUMNS.map(([, , get, isText]) => h('td', {class: isText ? 'text' : '', text: get(r)})))));
+  renderScatter(list);
+}
+function renderScatter(list) {
+  const host = $('rank-scatter'); host.replaceChildren();
+  const points = list.filter((r) => has(r.coverage) && has(r.efficiency));
+  if (!points.length) { host.append(h('p', {class: 'caption', text: 'No rows with an interval in this selection.'})); return; }
+  host.append(h('div', {class: 'legend'}, h('span', {}, h('i', {class: 'key', style: 'background:var(--series-1)'}), 'design-based interval'),
+    h('span', {}, h('i', {class: 'key', style: 'background:var(--series-2)'}), 'assumed interval')));
+  const width = Math.max(420, host.clientWidth || 800), height = 380, left = 56, right = width - 18, top = 10, bottom = height - 44;
+  const xs = scaleFor(points.map((r) => r.coverage), {ref: 0.95, max: 1, fmt: (v) => Math.round(v * 100) + '%'}, left, right);
+  const ys = scaleFor(points.map((r) => r.efficiency), {kind: 'log', ref: 1}, bottom, top);
+  const svg = s('svg', {width, height, viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': 'Efficiency against coverage'});
+  for (const t of xs.ticks) { svg.append(s('line', {x1: xs.x(t), x2: xs.x(t), y1: top, y2: bottom, stroke: 'var(--grid)'}), s('text', {x: xs.x(t), y: bottom + 16, 'text-anchor': 'middle', class: 'tick', text: xs.label(t)})); }
+  for (const t of ys.ticks) { svg.append(s('line', {x1: left, x2: right, y1: ys.x(t), y2: ys.x(t), stroke: 'var(--grid)'}), s('text', {x: left - 8, y: ys.x(t) + 4, 'text-anchor': 'end', class: 'tick', text: ys.label(t)})); }
+  svg.append(s('line', {x1: xs.x(0.95), x2: xs.x(0.95), y1: top, y2: bottom, stroke: 'var(--text-secondary)'}), s('line', {x1: left, x2: right, y1: ys.x(1), y2: ys.x(1), stroke: 'var(--text-secondary)'}));
+  svg.append(s('text', {x: (left + right) / 2, y: height - 8, 'text-anchor': 'middle', text: 'Coverage of the 95% interval'}));
+  svg.append(s('text', {x: 14, y: (top + bottom) / 2, 'text-anchor': 'middle', transform: 'rotate(-90 14 ' + (top + bottom) / 2 + ')', text: 'Efficiency (log scale)'}));
+  const dots = points.map((r) => { const c = s('circle', {cx: xs.x(r.coverage), cy: ys.x(r.efficiency), r: 4, fill: 'var(--series-' + (r.kind === 'design' ? 1 : 2) + ')', stroke: 'var(--surface-1)', 'stroke-width': 1.5, opacity: 0.9}); svg.append(c); return c; });
+  const ring = s('circle', {r: 7, fill: 'none', stroke: 'var(--text-primary)', 'stroke-width': 1.5, visibility: 'hidden'}); svg.append(ring);
+  svg.addEventListener('pointermove', (event) => {
+    const box = svg.getBoundingClientRect(), px = (event.clientX - box.left) * width / box.width, py = (event.clientY - box.top) * height / box.height;
+    let best = -1, gap = 900;
+    points.forEach((r, i) => { const d = (xs.x(r.coverage) - px) ** 2 + (ys.x(r.efficiency) - py) ** 2; if (d < gap) { gap = d; best = i; } });
+    if (best < 0) { ring.setAttribute('visibility', 'hidden'); hideTip(); return; }
+    const r = points[best]; ring.setAttribute('cx', dots[best].getAttribute('cx')); ring.setAttribute('cy', dots[best].getAttribute('cy')); ring.setAttribute('visibility', 'visible');
+    showTip(event, fullName(r.method), [{value: f2(r.efficiency), label: 'efficiency'}, {value: pct(r.coverage), label: 'coverage (' + r.interval + ', ' + r.kind + ')'},
+      {value: f4(r.mae), label: 'MAE'}, {value: String(r.n_used), label: 'items · ' + ARM[r.arm] + ' · ' + BENCH[r.task]}]);
+  });
+  svg.addEventListener('pointerleave', () => { ring.setAttribute('visibility', 'hidden'); hideTip(); });
+  host.append(svg);
+}
+
+// ---------------------------------------------------------------- section 5
+function mix(a, b, t) {
+  const p = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const x = p(a), y = p(b);
+  return 'rgb(' + x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(',') + ')';
+}
+function heat(value, measure) {
+  if (!has(value)) return '';
+  const css = getComputedStyle(document.documentElement), get = (name) => css.getPropertyValue(name).trim();
+  let t;  // -1 .. 1: bad .. good
+  if (measure === 'efficiency') t = Math.max(-1, Math.min(1, Math.log2(value) / 1.5));
+  else if (measure === 'coverage') t = Math.max(-1, Math.min(1, (value - 0.95) / 0.15));
+  else return '';
+  return mix(get('--pole-mid'), get(t >= 0 ? '--pole-high' : '--pole-low'), Math.min(0.62, Math.abs(t) * 0.62));
+}
+function renderHistory() {
+  const measures = [['efficiency', 'Efficiency'], ['mae', 'MAE'], ['coverage', 'Coverage']];
+  const budgets = [...new Set(rows((r) => r.task === state.task).map((r) => r.n))].sort((a, b) => a - b);
+  if (!budgets.includes(state.historyBudget)) state.historyBudget = budgets.includes(100) ? 100 : budgets[0];
+  $('history-controls').replaceChildren(
+    segmented('Measure', measures, state.historyMeasure, (v) => { state.historyMeasure = v; renderHistory(); }),
+    segmented('Budget', budgets.map((n) => [n, String(n)]), state.historyBudget, (v) => { state.historyBudget = +v; renderHistory(); }));
+  const m = state.historyMeasure, show = m === 'efficiency' ? f2 : m === 'mae' ? f4 : pct;
+  $('history-title').textContent = measures.find((x) => x[0] === m)[1] + ' under each history, ' + (BENCH[state.task] || '') + ', budget ' + state.historyBudget;
+  $('history-caption').textContent = m === 'efficiency' ? 'Blue: more accurate than a random sample of the same number of items. Red: less. Grey: about the same.'
+    : m === 'coverage' ? 'Blue: covers more than 95%. Red: covers less. The ' + state.interval + ' interval; "–" where a method has none of that kind.'
+    : 'Mean absolute error in score units; lower is better. Compare along a row.';
+  const table = $('history-table'); table.replaceChildren(h('tr', {}, h('th', {class: 'text', text: 'Method'}), DATA.arms.map((a) => h('th', {text: a.label}))));
+  for (const selector of Object.keys(SELECTORS)) for (const extra of [false, true]) {
+    const names = methodsOf(selector, extra).filter((name) => DATA.arms.some((a) => find(name, state.historyBudget, {arm: a.key})));
+    if (!names.length) continue;
+    table.append(h('tr', {class: 'grouphead'}, h('td', {colspan: DATA.arms.length + 1, text: SELECTORS[selector] + (extra ? ' + 50 random items' : '')})));
+    for (const name of names) {
+      const tr = h('tr', {}, h('td', {class: 'text', text: describe(name)}));
+      for (const a of DATA.arms) {
+        const r = find(name, state.historyBudget, {arm: a.key}), value = r ? r[m] : null;
+        const cell = h('td', {class: 'heat', text: show(value)}); const color = heat(value, m); if (color) cell.style.background = color;
+        if (r) cell.title = fullName(name) + ' · ' + a.label + ' · ' + r.n_used + ' items';
+        tr.append(cell);
+      }
+      table.append(tr);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- section 6
+function renderExtra() {
+  const budgets = [30, 100].filter((n) => rows((r) => here(r) && r.n === n).length);
+  if (!budgets.includes(state.extraBudget)) state.extraBudget = budgets[budgets.length - 1] || 100;
+  $('extra-controls').replaceChildren(segmented('Seed size', budgets.map((n) => [n, n + ' items']), state.extraBudget, (v) => { state.extraBudget = +v; renderExtra(); }));
+  const n = state.extraBudget, series = [{label: 'seed alone (' + n + ' items)'}, {label: 'seed + 50, predictor fitted on all observed (' + (n + 50) + ')'}, {label: 'seed + 50, predictor fitted on the seed (' + (n + 50) + ')'}];
+  const groups = {efficiency: [], coverage: []}, body = [];
+  for (const seed of Object.keys(SELECTORS).filter((k) => k !== 'srs')) {
+    const list = {efficiency: [], coverage: []}; let any = false;
+    for (const predictor of Object.keys(PREDICTORS)) {
+      const names = predictor === 'none' ? [seed, seed + '+50-mean', null] : [seed + '-' + predictor, seed + '+50-' + predictor, seed + '+50-' + predictor + '-seed'];
+      const found = names.map((name) => (name ? find(name, n) : null));
+      if (!found.some(Boolean)) continue; any = true;
+      for (const measure of ['efficiency', 'coverage']) list[measure].push({label: predictor === 'none' ? 'Mean (no predictor)' : PREDICTORS[predictor] + ', corrected', points: found.map((r, i) => point(i, r, measure))});
+      found.forEach((r, i) => { if (r) body.push([SELECTORS[seed].split(' (')[0] + ' · ' + (predictor === 'none' ? 'mean' : PREDICTORS[predictor]), series[i].label.split(' (')[0], r.n_used, f4(r.mae), f2(r.efficiency), pct(r.coverage), f4(r.width), r.kind || 'none', r.estimator || '–']); });
+    }
+    if (any) for (const measure of ['efficiency', 'coverage']) groups[measure].push({title: SELECTORS[seed], rows: list[measure]});
+  }
+  dotPlot($('extra-eff'), {groups: groups.efficiency, series, axis: AXES.efficiency});
+  dotPlot($('extra-cov'), {groups: groups.coverage, series, axis: AXES.coverage});
+  $('extra-cov-title').textContent = 'Coverage of the ' + state.interval + ' interval';
+  tableOf($('extra-table'), ['Seed and predictor', 'Setup', 'Items used', 'MAE', 'Efficiency', 'Coverage', 'Width', 'Interval rests on', 'Resolved to'], body);
+}
+
+// ---------------------------------------------------------------- page
+function renderFilters() {
+  const theme = document.documentElement.dataset.theme || 'auto';
+  $('filters').replaceChildren(
+    segmented('Benchmark', DATA.benchmarks.map((b) => [b.key, b.label]), state.task, (v) => { state.task = v; renderAll(); }),
+    segmented('History', DATA.arms.map((a) => [a.key, a.label.split(':')[0]]), state.arm, (v) => { state.arm = v; renderAll(); }),
+    segmented('Interval', INTERVALS.map((name) => [name, name]), state.interval, (v) => { state.interval = v; renderAll(); }),
+    segmented('Theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], theme, (v) => {
+      if (v === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v; renderAll(); }));
+}
+function renderAll() {
+  renderFilters(); renderIntro(); renderSelectors(); renderMethods(); renderRank(); renderHistory(); renderExtra();
+}
+if (DATA.demo) { $('banner').style.display = 'block'; $('filters').classList.add('under-banner'); document.title = 'DEMO (made-up numbers) · ' + document.title; }
+renderAll();
+let resizing; window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(renderAll, 150); });
+</script>
+</body>
+</html>

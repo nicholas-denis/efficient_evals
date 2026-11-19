@@ -188,6 +188,7 @@ class MethodSpec(_Strict):
     name: str
     selectors: list[dict[str, Any]] = Field(min_length=1)
     estimator: dict[str, Any] = Field(default_factory=lambda: {"kind": "mean"})
+    predictor: dict[str, Any] | None = None  # for estimators that use predictions
     n: int | float
 
     @model_validator(mode="after")
@@ -200,7 +201,10 @@ class MethodSpec(_Strict):
         return self
 
     def method_config(self) -> dict[str, Any]:
-        return {"name": self.name, "selectors": self.selectors, "estimator": self.estimator}
+        config = {"name": self.name, "selectors": self.selectors, "estimator": self.estimator}
+        if self.predictor is not None:
+            config["predictor"] = self.predictor
+        return config
 
 
 class RunConfig(_Strict):

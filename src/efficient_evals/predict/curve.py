@@ -44,6 +44,7 @@ class _FittedCurve:
     slope_penalty: float
     level_penalty: float
     adaptive: bool = True
+    numbers_per_system: int = 2  # a level and a slope
 
     def parameters(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> FloatArray:
         """Each system's (level, slope): [system, 2]."""
@@ -52,17 +53,37 @@ class _FittedCurve:
         design = np.column_stack([np.ones(len(x)), x])  # [n, 2]
         centre = np.array([0.0, 1.0])  # no evidence: the average history system
         penalty = np.diag([self.level_penalty, self.slope_penalty])
+
+        def objective(beta: FloatArray) -> FloatArray:  # penalised log-likelihood, per system
+            z = beta @ design.T
+            d = beta - centre
+            fit = (values * z - np.logaddexp(0.0, z)).sum(axis=1)
+            out: FloatArray = fit - 0.5 * np.einsum("si,ij,sj->s", d, penalty, d)
+            return out
+
+        # Newton steps. The objective is concave, but a full step can overshoot badly for a
+        # system that gets nearly every item right (or wrong), and the iteration then never
+        # settles. A step that does not improve the objective is halved until it does.
         beta = np.tile(centre, (len(values), 1))
+        best = objective(beta)
         for _ in range(100):
             p = sigmoid(beta @ design.T)  # [system, n]
             gradient = (values - p) @ design - (beta - centre) @ penalty
             hessian = np.einsum("sn,ni,nj->sij", p * (1 - p), design, design) + penalty
             step = np.linalg.solve(hessian, gradient[:, :, None])[:, :, 0]
-            step = np.clip(
-                step, -5.0, 5.0
-            )  # a system with every answer right moves far, in bounded steps
-            beta = beta + step
-            if float(np.abs(step).max(initial=0.0)) < 1e-9:
+            scale = np.ones(len(beta))
+            for _ in range(40):
+                trial = beta + scale[:, None] * step
+                value = objective(trial)
+                worse = value < best - 1e-12
+                if not worse.any():
+                    break
+                scale = np.where(worse, scale / 2, scale)
+            accepted = value >= best - 1e-12
+            moved = np.where(accepted[:, None], scale[:, None] * step, 0.0)
+            beta = beta + moved
+            best = np.where(accepted, value, best)
+            if float(np.abs(moved).max(initial=0.0)) < 1e-9:
                 break
         return beta
 

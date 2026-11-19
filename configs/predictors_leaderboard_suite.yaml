@@ -1,0 +1,36 @@
+# The predictors themselves, arm 6b: the six leaderboard tasks as a suite, random split.
+# Each task is predicted in turn; the target systems' full results on the other five are
+# what a predictor that learns across benchmarks may use. 50 target systems.
+#
+#     uv run --no-sync python scripts/replay_predictors.py configs/predictors_leaderboard_suite.yaml
+#
+# NOT RUN YET. Experiment 6 of docs/planned_experiments.md.
+# For each task, predictor and number n of observed items: the Brier score and log loss of the
+# predictions on the items that were not shown, the error of the benchmark score they imply,
+# and for selected_sources the number of history systems kept and how stable that choice is.
+# n = 0 shows nothing of the task: only predictors that learn elsewhere can do better than the
+# item mean there.
+
+cache_dir: data/cache
+
+suite:
+  name: leaderboard-v1
+  context: {harness: open-llm-leaderboard-v1}
+  tasks: [mmlu, arc_challenge, hellaswag, winogrande, gsm8k, truthfulqa]
+
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 50}
+budgets: [0, 25, 50, 100, 200, 500]
+replications: 5
+seed: 0
+
+predictors:
+  - {name: item-mean, kind: item_mean}
+  - {name: curve, kind: difficulty_curve}
+  - {name: factor, kind: factor_model, systems: 300}
+  - {name: ridge, kind: score_vector_regression, sources: 300}
+  - {name: logistic, kind: logistic_score_vector_regression, sources: 300}
+  - {name: irt, kind: irt, irt: {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt}}
+  - {name: selected, kind: selected_sources, sources: 300, screen: 100}
+  - {name: selected-both, kind: selected_sources, fit_on: both, sources: 300, screen: 100}
+
+output: reports/predictors_leaderboard_suite.csv

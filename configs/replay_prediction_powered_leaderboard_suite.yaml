@@ -1,0 +1,62 @@
+# Prediction-powered estimators with a predictor that learns across benchmarks, on the six
+# leaderboard tasks replayed together. For each task, `selected_sources` is given the target
+# systems' full results on the other five tasks, picks the history systems that predict each
+# target there, and predicts the task at hand before any of its items is run. A random sample
+# then corrects those predictions: the exact difference estimator.
+#
+# Budgets are items per task. Few targets and replications: the selection is a lasso with
+# resampling for every target.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_prediction_powered_leaderboard_suite.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/prediction_powered_leaderboard_suite.csv --by-task
+#
+# NOT RUN YET. Experiment 7 (suite arm) of docs/planned_experiments.md.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+
+suites:
+  - name: leaderboard-v1
+    context: {harness: open-llm-leaderboard-v1}
+    tasks: [mmlu, arc_challenge, hellaswag, winogrande, gsm8k, truthfulqa]
+
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 50}
+budgets: [25, 50, 100, 200]   # items per task
+replications: 20
+level: 0.95
+seed: 0
+
+methods:
+  - name: srs
+    replications: 1000
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: srs-item-mean-lambda
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: srs-curve
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: srs-selected               # fitted on the other five tasks only: difference estimator
+    selectors: [{kind: srs}]
+    predictor: {kind: selected_sources, sources: 300, screen: 100}
+    estimator: {kind: prediction_powered}
+  - name: srs-selected-lambda
+    selectors: [{kind: srs}]
+    predictor: {kind: selected_sources, sources: 300, screen: 100}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: srs-selected-plug-in       # its predictions with no correction
+    selectors: [{kind: srs}]
+    predictor: {kind: selected_sources, sources: 300, screen: 100}
+    estimator: {kind: plug_in}
+  # Not included: selected_sources with `fit_on: both` (this task's sample joins the fit). It
+  # would be cross-fitted, which means five selections per task, budget and replication, for
+  # every target: too slow for a study. Its predictions are measured on their own in
+  # configs/predictors_leaderboard_suite.yaml.
+
+output: reports/prediction_powered_leaderboard_suite.csv
+save_replications: data/replays/prediction_powered_leaderboard_suite

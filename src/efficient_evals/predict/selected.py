@@ -30,7 +30,7 @@ every benchmark involved, measured the same way as the system being predicted.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -90,10 +90,18 @@ class _FittedSelectedSources:
     task: str
     rows: IntArray  # the candidate history systems, as rows of the suite's matrices
     options: SelectedSources
+    # the last selection made from other benchmarks only: it does not depend on this
+    # benchmark's sample, and a replay asks for it once per replication
+    _last: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def adaptive(self) -> bool:
         return self.options.fit_on == "both"
+
+    @property
+    def numbers_per_system(self) -> int:
+        """One coefficient per candidate system, when this benchmark's sample is used."""
+        return len(self.rows) if self.adaptive else 0
 
     def _features(self, task: str) -> FloatArray:
         """Each item of a task described by the candidates' scores on it: [item, source]."""
@@ -103,6 +111,24 @@ class _FittedSelectedSources:
         self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
     ) -> Selected:
         """Select history systems for each system and fit its model; see the module docstring."""
+        opt = self.options
+        arrays = [values for _, values in (known or {}).values()]
+        if opt.fit_on != "both" and arrays:
+            kept_arrays = self._last.get("arrays", [])
+            same = len(kept_arrays) == len(arrays) and all(
+                a is b for a, b in zip(kept_arrays, arrays, strict=True)
+            )
+            if same and self._last.get("tasks") == tuple(known or {}):
+                selected: Selected = self._last["selected"]
+                return selected
+        found = self._select(positions, scores, known)
+        if opt.fit_on != "both" and arrays:
+            self._last.update(arrays=arrays, tasks=tuple(known or {}), selected=found)
+        return found
+
+    def _select(
+        self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
+    ) -> Selected:
         opt = self.options
         rng = np.random.default_rng(opt.seed)
         blocks: list[tuple[str, FloatArray, FloatArray]] = []  # (benchmark, features, responses)

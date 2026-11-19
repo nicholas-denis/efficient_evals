@@ -249,6 +249,11 @@ checked by `test_which_estimator_goes_with_which_selector` in `tests/test_irt.py
   history with their own `irt` settings.
 - `gp_irt` blends with the weighted mean when the selection has weights, and with the plain
   mean otherwise.
+- `prediction_powered` (and the names it resolves to) and `plug_in` are not in the table. They
+  take a random sample, a seed (any selector that takes its items with certainty), or a seed
+  followed by a random sample of the rest, together with a predictor: see section 18. `srs_mean`
+  also takes a seed followed by a random sample; `mean`, `weighted_mean`, `p_irt` and `gp_irt`
+  take a single part.
 
 ## 7. Methods and plans
 
@@ -589,7 +594,7 @@ option, so any predictor works with any of them.
 | Piece | Role |
 |---|---|
 | `Predictor` (`predict/base.py`) | a protocol: `fit(frame, *, history) -> FittedPredictor` |
-| `FittedPredictor` | `predict(positions, scores, known=None) -> [system, N]`, and `adaptive` |
+| `FittedPredictor` | `predict(positions, scores, known=None) -> [system, N]`, `adaptive`, and `numbers_per_system` (how many numbers it fits to one system's answers) |
 | `Known` | the optional third input: the same systems' results on other benchmarks, `{task: (positions, scores)}` |
 | `fit_logistic`, `choose_alpha` (`predict/logistic.py`) | penalised logistic regression (ridge, lasso, elastic net) for many systems at once on shared features, and the choice of its strength by leaving groups of rows out |
 | `check_observed`, `need_history` | input checks to reuse |
@@ -626,3 +631,114 @@ Testing: check `predict` against a by-hand or reference computation
 check a property the method should have (`test_factor_model` checks that the fitted vector
 maximises the posterior); and compare with `ItemMean` on simulated data, stating in the test
 what was found, including when the new predictor is worse.
+
+## 18. Estimators that use predictions
+
+`estimate/powered.py`. One class, `PredictionPowered`, covers five estimators; which one a
+setup is follows from the selection and the predictor (`resolve`). The reasons for each
+formula are in `docs/estimator_plan.md`.
+
+| Piece | Role |
+|---|---|
+| `layout(selection)` | (seed items, randomly sampled items), or None for a selection it cannot handle |
+| `resolve(has_seed, has_random, uses_answers, many_parameters, predictor_fit)` | the estimator and the answers the predictor is fitted on |
+| `too_many_numbers(numbers_per_system, observed)` | whether a predictor fitted on the observed answers must be cross-fitted (fewer than `ANSWERS_PER_NUMBER` = 20 answers per fitted number) |
+| `fitted_predictor(predictor, frame, history)` | the history-side fit, kept for the last few histories so that a study fits once |
+| `_FittedPowered.predictions(values)` | predictions [system, N] for the mode: all observed answers, the seed only, or cross-fitted |
+| `PlugIn` | observed scores plus predictions for the rest; no interval |
+
+How a method with a predictor is built: `build_method` reads `predictor:` and hands the built
+predictor to an estimator registered with `uses_predictor=True`. A predictor named for an
+estimator that does not use one is an error, and so is the reverse. `share` on each selector
+becomes `Method.shares`, and `Method.plan(frame, n)` divides n by them.
+
+Design rules:
+
+- **The setup names the estimator, not the user.** A config that says `ppi` with a random
+  sample gets the difference estimator. An explicit name is a check: the setup must be that.
+- **The seed counts exactly.** Every formula reduces the seed's terms to the sum of its scores,
+  so nothing fitted on the seed can bias the estimate, and only the random part contributes
+  variance.
+- **Predictions are never corrected in-sample on a seed alone.** A predictor fitted on a
+  seed's answers is cross-fitted there.
+- **GREG only when the fit is small.** Predictors report `numbers_per_system`; below 20
+  observed answers per number the default is cross-fitting.
+- **The interval kind says what it rests on:** `design` with a random part, `assumed` with a
+  seed only.
+- **Several intervals per estimate.** `interval_names` turns one name, a list or None into
+  the intervals to compute; `Results.intervals` holds them by name, each with its kind, and
+  `lower`/`upper` are the first. `summarise(result, every_interval=True)` gives one row per
+  budget and interval; a study's CSV has `interval`, `interval_kind` and `estimator` columns.
+- **Slopes on flat predictions are zero.** Predictions with a variance below `FLAT` over the
+  answers being corrected are treated as constant.
+
+**Results on other benchmarks (`known`).** `Plan.estimate`, `Plan.estimate_many` and
+`SuitePlan.estimate_many` take an optional `known`, the same systems' scores on other
+benchmarks. `estimate_many` in `estimate/base.py` hands it to a fitted estimator that declares
+`takes_known = True` and drops it for the others, so nothing else has to know about it.
+`replay_suite` builds it once per task from the targets' full results on the other tasks.
+`selected_sources` keeps its last selection when asked the same thing again (the same
+`known` arrays), because a replay asks once per replication.
+
+**Replaying predictors.** `evaluate/predictors.py`: `replay_predictors(predictors, folds,
+task, budgets)` measures predictions on unseen items, with `folds` a list of (history suite,
+target suite) pairs: one pair for a split, one per system for leave-one-out.
+`PredictorStudyConfig` and `run_predictor_study` drive it from YAML. `benchmark_results` in
+`evaluate/study.py` loads the full results of a benchmark run here, for both kinds of study.
+
+To add an estimator that uses predictions: implement the `Estimator` protocol with a
+`predictor` argument and register it with `register_estimator(kind, factory,
+uses_predictor=True)`.
+
+## 19. Studies on the models run here: pools and repeated splits
+
+A study of `benchmarks` (benchmarks run here through Inspect) takes its targets from the models
+with full results. `_run_benchmark` in `evaluate/study.py` builds a list of (targets, history)
+pairs and replays every method on each; `combine_targets` puts the pairs side by side.
+
+| Config key | Meaning |
+|---|---|
+| `pool_benchmarks` | a model counts only if it has full results on all of these benchmarks, so that several benchmarks are studied on the same models |
+| `exclude_models` | models left out altogether, as "provider/model". A model outside the pool is never a target and never history |
+| `leave_one_out` | one pair per model: it is the target, the history is built without it |
+| `own_split: {targets, splits, seed}` | one pair per split: `targets` models drawn at random are the targets; the others are history if the arm uses them. Splits are drawn from the models in sorted order, so benchmarks that share a pool share their splits. Each split replays with its own seed (`SPLIT_STRIDE`), so item draws differ between splits |
+| `history_strict`, `history_mix` | the history: own models only (`history_strict: true`), borrowed only (both false), or both stacked (`history_mix: true`, with leave-one-out or an own split) |
+
+A method entry may carry `budgets` of its own, next to `replications`, to be run at sizes the
+other methods are not (`split_method`). A selector may carry `n`, a size of its own whatever
+the budget (`Method.fixed`); the plan then holds more items than the budget, and
+`ReplayResult.used` and the `n_used` column record how many, which is what efficiency is
+computed against.
+
+## 20. The report: from saved results to one page
+
+`scripts/build_analysis.py` and `scripts/analysis_template.html`. The script gathers numbers;
+the template draws them. Nothing is computed in the page that is not already a column of a
+study's summary, except "worth in random items" (items used times efficiency).
+
+| Piece | Role |
+|---|---|
+| `load_arm(repo, arm)` | for each benchmark of an arm: the rows of the summary CSV if they exist, otherwise `rows_from_replays`, which summarises the methods saved so far with `summarise(..., every_interval=True)`. Also how many methods are done out of those the config lists |
+| `parse_method(name)` | what a method name of the history experiment says: selector, whether 50 random items are added, predictor, and how the predictions are used. The page groups and labels by these, so a new naming pattern has to be taught here |
+| `demo_rows` | made-up rows with the shape of real ones, for `--demo` |
+| `build` | everything the page needs as one dict: the rows, the arms and their status, the design, facts per benchmark. The first interval listed for a method is marked `main` |
+| the template | the dict is written into the page in place of `/*__DATA__*/null`. Plain JavaScript and inline SVG, no library and no network: `dotPlot` (dots with whiskers by row), `renderScatter`, the sortable table, the coloured table of histories |
+
+Design rules:
+
+- **One file, no network.** The page must open from a laptop in a meeting.
+- **It never invents a number.** A missing result is an empty cell or an absent dot, and an
+  arm that is not finished is labelled so. Made-up numbers exist only behind `--demo` and
+  carry a banner.
+- **One choice at the top scopes the page:** benchmark, history, interval. Coverage and width
+  follow the interval chosen (`chosen`, `find`); error, efficiency and bias do not depend on it.
+- **Estimates are never pooled over benchmarks.** A figure shows one benchmark; the ranking can
+  list rows of several, each still one benchmark.
+- **Colour follows the charting rules the page was built to:** two or three series at most in
+  one plot, a filled dot for a design-based interval and a hollow one for an assumed interval,
+  and a table under every figure.
+
+To add a section: write a `render...` function in the template that reads `DATA.rows` through
+`find` or `rows`, add its container to the page, and call it from `renderAll`. To report another
+experiment: its method names need a `parse_method` of their own.
+
