@@ -16,7 +16,8 @@ from .mteb_extended import (
     TaskSamplingContract, CLASSIFICATION_CONTRACT, RETRIEVAL_CONTRACT,
     SUPPORTED_TASK_TYPES, UNSUPPORTED_TASK_TYPES,
 )
-from .cost import GPUEvaluationCost, GPUCostMeter, LocalCausalLMAdapter
+from .cost import GPUEvaluationCost, GPUCostMeter, LiteLLMChatAdapter, LocalCausalLMAdapter
+from .model_catalog import DEFAULT_MODEL_STATUS_URL, fetch_model_catalog, get_api_key
 
 __all__ = [
     "BenchmarkAdapter",
@@ -59,7 +60,11 @@ __all__ = [
     "UNSUPPORTED_TASK_TYPES",
     "GPUEvaluationCost",
     "GPUCostMeter",
+    "LiteLLMChatAdapter",
     "LocalCausalLMAdapter",
+    "DEFAULT_MODEL_STATUS_URL",
+    "fetch_model_catalog",
+    "get_api_key",
 ]
 
 

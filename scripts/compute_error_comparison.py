@@ -1,24 +1,38 @@
 import argparse
 import csv
+import getpass
 import json
+import os
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.stats import spearmanr
 
-from prime_bench.cost import GPUCostMeter, LocalCausalLMAdapter
+from prime_bench.cost import GPUCostMeter, LiteLLMChatAdapter, LocalCausalLMAdapter
 from prime_bench.mteb_adapter import MTEBEnglishSTSAdapter, STSModelConfig, SentenceTransformerAdapter
+from prime_bench.model_catalog import DEFAULT_MODEL_STATUS_URL, fetch_model_catalog
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--embedding-model", default=None)
-    parser.add_argument("--llm-model", default=None)
+    parser.add_argument("--llm-model", default=None, help="Remote or local LLM model; defaults to the enabled LiteLLM model in research_models.json")
+    parser.add_argument("--model-config", type=Path, default=Path("config/research_models.json"))
+    parser.add_argument("--use-configured-llm", action="store_true", help="Use the enabled LiteLLM model from --model-config")
     parser.add_argument("--repetitions", type=int, default=20)
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
+    parser.add_argument("--api-key", default=None, help="LiteLLM API key; defaults to LITELLM_API_KEY or OPENAI_API_KEY")
+    parser.add_argument("--base-url", default="https://llm-west.ncsu-las.net")
+    parser.add_argument("--model-status-url", default=DEFAULT_MODEL_STATUS_URL)
+    parser.add_argument("--list-remote-models", action="store_true", help="Fetch and print models, then exit")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+
+    if args.list_remote_models:
+        models = fetch_model_catalog(args.model_status_url, api_key=args.api_key)
+        print(json.dumps({"models": models}, indent=2))
+        return
 
     rows = []
     meter = GPUCostMeter()
@@ -85,8 +99,22 @@ def main() -> None:
                    "estimation_error": error, "gpu_available": False}
             rows.append(row)
 
-    if args.llm_model:
-        llm = LocalCausalLMAdapter(args.llm_model)
+    if args.llm_model or args.use_configured_llm:
+        api_key = args.api_key or os.getenv("LITELLM_API_KEY") or os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            api_key = getpass.getpass("LiteLLM API key: ")
+        llm_model = args.llm_model
+
+        if args.use_configured_llm:
+            model_config = json.loads(args.model_config.read_text(encoding="utf-8"))
+            enabled_models = [model for model in model_config.get("llms", []) if model.get("enabled")]
+            if not enabled_models:
+                raise RuntimeError(f"No enabled models found in the configuration file: {args.model_config}")
+            llm_model = enabled_models[0]["name"]
+            args.base_url = model_config.get("litellm_base_url", args.base_url)
+            print(f"Using enabled LiteLLM model from config: {llm_model}")
+
+        llm = LiteLLMChatAdapter(llm_model, api_key=api_key, base_url=args.base_url)
         prompts = ["Choose A or B: The sky is blue. A) True B) False"] * 8
         cost = meter.measure("llm", "generate", len(prompts),
                              lambda: [llm.generate(prompt) for prompt in prompts], cache_hit=False)

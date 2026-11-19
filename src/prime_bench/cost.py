@@ -3,6 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Callable, Sequence
+import json
+import os
+import urllib.error
+import urllib.request
 
 
 @dataclass(frozen=True)
@@ -109,4 +113,58 @@ class LocalCausalLMAdapter:
         return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
 
 
-__all__ = ["GPUEvaluationCost", "GPUCostMeter", "LocalCausalLMAdapter"]
+class LiteLLMChatAdapter:
+    """OpenAI-compatible chat-completions adapter for the NCSU LiteLLM proxy."""
+
+    def __init__(
+        self,
+        model_name: str,
+        *,
+        api_key: str | None = None,
+        base_url: str = "https://llm-west.ncsu-las.net",
+        litellm_tag: str = "benchmarking",
+        max_new_tokens: int = 8,
+        timeout: float = 120.0,
+    ):
+        self.model_name = model_name
+        self.api_key = api_key or os.getenv("LITELLM_API_KEY") or os.getenv("OPENAI_API_KEY")
+        self.base_url = base_url.rstrip("/")
+        self.litellm_tag = litellm_tag
+        self.max_new_tokens = max_new_tokens
+        self.timeout = timeout
+        if not self.api_key:
+            raise ValueError("Set --api-key or LITELLM_API_KEY (or OPENAI_API_KEY).")
+
+    def generate(self, prompt: str) -> str:
+        payload = json.dumps({
+            "model": self.model_name,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": self.max_new_tokens,
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.base_url}/v1/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "x-litellm-tags": self.litellm_tag,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"LiteLLM HTTP {exc.code}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"LiteLLM request failed: {exc.reason}") from exc
+
+        try:
+            return result["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"Unexpected LiteLLM response: {result}") from exc
+
+
+__all__ = ["GPUEvaluationCost", "GPUCostMeter", "LocalCausalLMAdapter", "LiteLLMChatAdapter"]

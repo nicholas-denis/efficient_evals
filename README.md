@@ -94,3 +94,37 @@ Use independent final-report seeds and the repository model/budget configuration
 ```
 
 The independent seed base and model lists are in `config/research_models.json`. Live GPU runs remain optional and are skipped when CUDA is unavailable; `artifacts/final-research/RESEARCH_REPORT.md` separates completed offline results from pending live experiments.
+
+## LiteLLM remote model access
+
+Set the API key without storing it in the repository:
+
+```bash
+export LITELLM_API_KEY="your-api-key"
+```
+
+List available models:
+
+```bash
+.venv/bin/python scripts/compute_error_comparison.py --list-remote-models
+```
+
+Run a remote chat model:
+
+```bash
+.venv/bin/python scripts/compute_error_comparison.py --llm-model "model-name-from-status"
+```
+
+`--api-key`, `--base-url`, and `--model-status-url` can override environment and configuration defaults. `OPENAI_API_KEY` is also accepted.
+
+## Configured LiteLLM model
+
+The research configuration includes `fireworks_ai/accounts/fireworks/models/glm-5p3` and the LiteLLM endpoint `https://llm-west.ncsu-las.net`.
+
+Run it with a securely prompted API key:
+
+```bash
+.venv/bin/python scripts/compute_error_comparison.py --use-configured-llm
+```
+
+Alternatively, supply `LITELLM_API_KEY` or pass `--api-key`. The key is never written to the JSON configuration or source files.
