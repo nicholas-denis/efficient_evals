@@ -1,0 +1,50 @@
+# A replay study: test subsetting methods on cached results. Nothing is run on an endpoint.
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_example.yaml
+#
+# Every choice that affects a number is in this file.
+
+cache_dir: data/cache
+
+# Which cached tasks to use. `context` only needs enough to pick one cached version of the task:
+# here the harness is enough. Run scripts/build_cache.py to see what is cached.
+tasks:
+  - task: gsm8k
+    context: {harness: open-llm-leaderboard-v1}
+
+# How systems are divided. History systems are what a method may learn from; target systems
+# are held out, and each one is estimated separately and compared with its own full score.
+split:
+  kind: random        # random | chronological | top_score
+  targets: 0.3        # share of systems held out (or a count)
+  seed: 0
+  max_targets: 400    # use at most this many targets, to save time; remove to use all
+
+budgets: [50, 200, 500]   # number of items evaluated per system
+replications: 1000        # how many times each (method, budget) is repeated
+level: 0.95               # confidence level of the intervals
+seed: 0
+
+# The methods to compare. A method is one or more selectors plus an estimator.
+# For srs_mean, `interval` is one of:
+#   t       Student-t; any scores in [0, 1]; the default
+#   z       normal quantile; any scores; slightly narrower than t
+#   exact   hypergeometric; binary scores only; coverage guaranteed for every system
+#   wilson  Wilson score; binary scores only
+# and `fpc` (default true) applies the finite-population correction.
+methods:
+  - name: srs-t
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: srs-z
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: z}
+  - name: srs-exact
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: exact}
+  - name: srs-wilson
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean, interval: wilson}
+
+# Optional: write the summary table here (one row per task, method and budget).
+output: reports/replay_example.csv

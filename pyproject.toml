@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "efficient-evals"
+version = "0.1.0"
+description = "Efficient benchmark evaluation through item subsetting and statistical inference."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas>=2.2,<3",  # py-irt (the irt extra) requires pandas<3; pinned here so every setup matches
+    "pyarrow",
+    "pydantic",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+irt = ["py-irt>=0.8.3"]  # brings PyTorch, Pyro and scikit-learn
+inspect = ["inspect-ai>=0.3.291", "inspect-evals>=0.29", "openai"]  # running models: Inspect, its benchmark tasks, and the OpenAI-compatible client
+dev = ["pytest", "ruff", "mypy"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/efficient_evals"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"inspect_ai" = { msg = "Inspect imports belong in efficient_evals.adapters." }
+
+[tool.ruff.lint.per-file-ignores]
+"src/efficient_evals/adapters/**" = ["TID251"]
+"tests/test_inspect_adapter.py" = ["TID251"]  # the adapter tests check Inspect logs
+"tests/inspect_tasks_for_tests.py" = ["TID251"]  # Inspect tasks used by those tests
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/efficient_evals"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["scipy.*", "yaml", "py_irt.*", "pyro.*", "torch.*"]  # no type information, or optional
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["sim: slow statistical simulations (run separately from fast tests)"]
