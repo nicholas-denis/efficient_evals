@@ -1,0 +1,237 @@
+# Selectors x predictors x estimator settings: what do the prediction-powered estimators give,
+# for each way of choosing items (a random sample, a seed, a seed plus a random sample) and
+# each predictor? Every row reports MAE, efficiency against a random sample of the same total
+# size, coverage and width of every interval, bias, and the estimator the setup resolved to.
+#
+# Method names read: how items are chosen - predictor - setting.
+#     srs               a random sample
+#     bestrand, tiny    a seed only (BestRand; IRT anchors)
+#     ...-srs50, -srs75 that seed plus a random sample taking 50% or 75% of the budget
+#     -seed             the predictor is fitted on the seed answers only
+#     -crossfit         the predictor is cross-fitted
+#     -lambda           lambda is estimated (PPI++)
+#     -plug-in          observed scores plus predictions, no correction
+#
+# `selected_sources` is not here: it needs the systems' results on other benchmarks, which
+# only a suite gives it (configs/replay_prediction_powered_leaderboard_suite.yaml).
+#
+# Arm 7b: the seven small leaderboard tasks, random split (the same split and
+# targets as the earlier studies of these tasks).
+#
+#     uv run --no-sync python scripts/replay.py configs/replay_prediction_powered_small_tasks.yaml
+#     uv run --no-sync python scripts/summarize_study.py reports/prediction_powered_small_tasks.csv --by-task
+#
+# NOT RUN YET. Experiment 7b of docs/planned_experiments.md.
+# See configs/replay_example.yaml for what each key means.
+
+cache_dir: data/cache
+
+tasks:
+  - {task: arc_challenge, context: {harness: open-llm-leaderboard-v1}}
+  - {task: winogrande, context: {harness: open-llm-leaderboard-v1}}
+  - {task: gsm8k, context: {harness: open-llm-leaderboard-v1}}
+  - {task: truthfulqa, context: {harness: open-llm-leaderboard-v1}}
+  - {task: gpqa, context: {harness: open-llm-leaderboard-v2}}
+  - {task: math_level5, context: {harness: open-llm-leaderboard-v2}}
+  - {task: musr, context: {harness: open-llm-leaderboard-v2}}
+
+split: {kind: random, targets: 0.3, seed: 0, max_targets: 400}
+budgets: [25, 50, 100, 200, 500]
+replications: 200   # for methods that do not set their own
+level: 0.95
+seed: 0
+
+methods:
+  # ================= references
+  - name: srs
+    replications: 1000
+    selectors: [{kind: srs}]
+    estimator: {kind: srs_mean}
+  - name: bestrand
+    replications: 1000
+    selectors: [{kind: bestrand, probes: 5}]
+    estimator: {kind: srs_mean, interval: t, assume_srs: true}
+  - name: tiny-gp-irt
+    replications: 20
+    selectors:
+      - kind: anchor_points_irt
+        trials: 5
+        irt: &irt {dims: null, candidates: [2, 5, 10, 15], systems: 300, epochs: 2000, lr: 0.1, seed: 42, cache_dir: data/irt}
+    estimator: {kind: gp_irt, assume_srs: true}
+
+  # ================= a random sample, each predictor
+  - name: srs-item-mean              # difference estimator
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered}
+  - name: srs-item-mean-lambda       # ... with lambda estimated (PPI++)
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: srs-curve                  # GREG; cross-fitted below 40 answers
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: srs-curve-crossfit
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: cross_fit}
+  - name: srs-curve-plug-in          # predictions with no correction, and no interval
+    replications: 200
+    selectors: [{kind: srs}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: plug_in}
+  - name: srs-irt                    # GREG or cross-fitted, by the dimension the fit chose
+    replications: 20
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: srs-irt-crossfit
+    replications: 20
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: cross_fit}
+  - name: srs-irt-plug-in            # this is p-IRT on a random sample
+    replications: 20
+    selectors: [{kind: srs}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: plug_in}
+  - name: srs-factor                 # 16 numbers per system: cross-fitted below 320 answers
+    replications: 20
+    selectors: [{kind: srs}]
+    predictor: {kind: factor_model, systems: 300}
+    estimator: {kind: prediction_powered}
+  - name: srs-ridge                  # one coefficient per history system: cross-fitted
+    replications: 20
+    selectors: [{kind: srs}]
+    predictor: {kind: score_vector_regression, sources: 300}
+    estimator: {kind: prediction_powered}
+
+  # ================= a seed only: intervals labelled "assumed"
+  - name: bestrand-item-mean         # classic PPI, lambda estimated
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate, intervals: [t, z]}
+  - name: bestrand-item-mean-paper   # lambda 1, with the papers' interval alongside
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, intervals: [t, ppi_paper]}
+  - name: bestrand-curve             # cross-PPI
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-irt               # cross-PPI
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: tiny-item-mean
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: tiny-irt                   # cross-PPI on IRT anchors
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+
+  # ================= a seed plus a random sample of the rest, half and half
+  - name: bestrand-srs50-mean                 # no predictions: the seed counts exactly
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-srs50-irt-seed             # ability fitted on the seed, corrected by the sample
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand-srs50-irt                  # fitted on everything observed: GREG or cross-fitted
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: bestrand-srs50-item-mean-lambda
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: bestrand-srs50-curve-seed
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand-srs50-curve
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+  - name: tiny-srs50-mean                 # no predictions: the seed counts exactly
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: tiny-srs50-irt-seed             # ability fitted on the seed, corrected by the sample
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny-srs50-irt                  # fitted on everything observed: GREG or cross-fitted
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: tiny-srs50-item-mean-lambda
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: item_mean}
+    estimator: {kind: prediction_powered, lambda: estimate}
+  - name: tiny-srs50-curve-seed
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny-srs50-curve
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.5}, {kind: srs, share: 0.5}]
+    predictor: {kind: difficulty_curve}
+    estimator: {kind: prediction_powered}
+
+  # ================= a quarter seed, three quarters random
+  - name: bestrand-srs75-mean                 # no predictions: the seed counts exactly
+    replications: 200
+    selectors: [{kind: bestrand, probes: 5, share: 0.25}, {kind: srs, share: 0.75}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: bestrand-srs75-irt-seed             # ability fitted on the seed, corrected by the sample
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5, share: 0.25}, {kind: srs, share: 0.75}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: bestrand-srs75-irt                  # fitted on everything observed: GREG or cross-fitted
+    replications: 20
+    selectors: [{kind: bestrand, probes: 5, share: 0.25}, {kind: srs, share: 0.75}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+  - name: tiny-srs75-mean                 # no predictions: the seed counts exactly
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.25}, {kind: srs, share: 0.75}]
+    estimator: {kind: srs_mean, interval: t}
+  - name: tiny-srs75-irt-seed             # ability fitted on the seed, corrected by the sample
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.25}, {kind: srs, share: 0.75}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered, predictor_fit: seed}
+  - name: tiny-srs75-irt                  # fitted on everything observed: GREG or cross-fitted
+    replications: 20
+    selectors: [{kind: anchor_points_irt, trials: 5, irt: *irt, share: 0.25}, {kind: srs, share: 0.75}]
+    predictor: {kind: irt, irt: *irt}
+    estimator: {kind: prediction_powered}
+
+output: reports/prediction_powered_small_tasks.csv
+save_replications: data/replays/prediction_powered_small_tasks

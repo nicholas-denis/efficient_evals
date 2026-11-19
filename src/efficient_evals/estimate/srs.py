@@ -24,8 +24,9 @@ With c = 0 this is the ordinary case above. In the code, `pool` is N - c.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -36,6 +37,7 @@ from efficient_evals.select.base import Selection
 from efficient_evals.select.srs import SRS_DESIGN
 
 from .base import (
+    Bounds,
     FloatArray,
     IntervalKind,
     Result,
@@ -43,6 +45,7 @@ from .base import (
     ScoreTypeError,
     check_score_matrix,
     check_scores,
+    interval_names,
 )
 from .intervals import clopper_pearson, hypergeometric_bounds, wilson
 
@@ -102,7 +105,8 @@ def srs_total_bounds(
 @dataclass(frozen=True)
 class _FittedSRSMean:
     selection: Selection
-    interval: IntervalMethod
+    intervals: tuple[IntervalMethod, ...]  # the first is the result's main interval
+    strict: bool  # the intervals were asked for by name: one that cannot be computed is an error
     fpc: bool
     sampled: int  # r: how many of the chosen items are treated as the random sample (the last r)
     pool: int  # how many items that sample is taken to represent
@@ -131,37 +135,48 @@ class _FittedSRSMean:
         else:
             se_sample = np.full(len(values), np.nan)
 
-        successes = None
-        if self.interval in ("exact", "wilson"):
-            if not np.all((sample == 0) | (sample == 1)):
+        names = list(self.intervals)
+        binary = bool(np.all((sample == 0) | (sample == 1)))
+        if not binary:
+            refused = [name for name in names if name in ("exact", "wilson")]
+            if refused and self.strict:
                 raise ScoreTypeError(
-                    f"the '{self.interval}' interval needs binary scores; use interval='t'"
+                    f"the '{refused[0]}' interval needs binary scores; use interval='t'"
                 )
-            successes = np.rint(sample.sum(axis=1)).astype(np.int64)
-        low, high = srs_total_bounds(
-            mean,
-            se_sample,
-            r,
-            pool,
-            interval=self.interval,
-            level=level,
-            fpc=self.fpc,
-            successes=successes,
-            cap=self.cap,
-        )
+            names = [name for name in names if name not in refused]
+        successes = np.rint(sample.sum(axis=1)).astype(np.int64) if binary else None
+        bounds: dict[str, Bounds] = {}
+        for name in names:
+            low, high = srs_total_bounds(
+                mean,
+                se_sample,
+                r,
+                pool,
+                interval=name,
+                level=level,
+                fpc=self.fpc,
+                successes=successes,
+                cap=self.cap,
+            )
+            bounds[name] = Bounds(
+                (fixed_total + low) / big_n, (fixed_total + high) / big_n, self.kind
+            )
+        main = bounds[names[0]] if names else None
 
         return Results(
             estimate=estimate,
             n=sel.n,
             N=big_n,
             method=method or "srs",
-            lower=(fixed_total + low) / big_n,
-            upper=(fixed_total + high) / big_n,
-            interval_kind=self.kind,
-            level=level,
+            lower=None if main is None else main.lower,
+            upper=None if main is None else main.upper,
+            interval_kind="none" if main is None else self.kind,
+            level=None if main is None else level,
             se=None if r < 2 else pool / big_n * se_sample,
+            intervals=bounds,
             details={
-                "interval": self.interval,
+                "interval": names[0] if names else None,
+                "intervals": tuple(names),
                 "fpc": self.fpc,
                 "sampled": r,
                 "pool": pool,
@@ -180,7 +195,11 @@ class _FittedSRSMean:
 class SRSMean:
     """One system's mean score estimated from a simple random sample, with a design-based interval.
 
-    interval
+    interval (or `intervals`)
+      One name, a list of names, or nothing. One name computes that interval only. A list
+      computes each; the first is the result's main interval and all are in
+      `Result.intervals`. Left out, every interval that applies is computed ("t" first):
+      "exact" and "wilson" are left out for scores that are not binary.
       "z"       Normal quantile times the sample standard error. Same as "t" but slightly
                 narrower: 2.5% at n = 50, 0.6% at n = 200.
       "t"       Student-t on the sample standard error. Works for any scores in [0, 1]. It
@@ -210,15 +229,25 @@ class SRSMean:
 
     handles_item_weights: ClassVar[bool] = True
 
-    interval: IntervalMethod = "t"
+    interval: IntervalMethod | Sequence[IntervalMethod] | None = None
     fpc: bool = True
     assume_srs: bool = False
+    intervals: IntervalMethod | Sequence[IntervalMethod] | None = None  # same as `interval`
 
     def __post_init__(self) -> None:
-        if self.interval not in INTERVALS:
-            raise ValueError(
-                f"unknown interval '{self.interval}'; use 't', 'z', 'exact' or 'wilson'"
-            )
+        if self.interval is not None and self.intervals is not None:
+            raise ValueError("give `interval` or `intervals`, not both")
+        for name in ("interval", "intervals"):  # a list from YAML becomes a tuple
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                object.__setattr__(self, name, tuple(value))
+        self._asked()
+
+    def _asked(self) -> tuple[tuple[IntervalMethod, ...], bool]:
+        """The intervals to compute, and whether they were asked for by name."""
+        asked = self.interval if self.interval is not None else self.intervals
+        names, strict = interval_names(asked, INTERVALS)
+        return cast(tuple[IntervalMethod, ...], names), strict
 
     def supports(self, selection: Selection) -> bool:
         if self.assume_srs:
@@ -240,16 +269,22 @@ class SRSMean:
             sampled, pool = selection.n, selection.N
         else:
             sampled, pool = selection.parts[-1].n, selection.parts[-1].pool_size
-        if self.interval in ("t", "z") and sampled < 2:
-            raise ValueError(f"the {self.interval} interval needs a sample of at least 2 items")
+        names, strict = self._asked()
+        if sampled < 2:
+            refused = [name for name in names if name in ("t", "z")]
+            if refused and strict:
+                raise ValueError(f"the {refused[0]} interval needs a sample of at least 2 items")
+            names = tuple(name for name in names if name not in refused)
         if frame.weights is None:
-            return _FittedSRSMean(selection, self.interval, self.fpc, sampled, pool, kind)
-        if self.interval in ("exact", "wilson"):
+            return _FittedSRSMean(selection, names, strict, self.fpc, sampled, pool, kind)
+        binary_only = [name for name in names if name in ("exact", "wilson")]
+        if binary_only and strict:
             raise ScoreTypeError(
-                f"the '{self.interval}' interval needs binary scores, and a score with item "
+                f"the '{binary_only[0]}' interval needs binary scores, and a score with item "
                 "weights is not binary; use interval='t'"
             )
+        names = tuple(name for name in names if name not in binary_only)
         weights = frame.weights[frame.positions(selection.item_ids)]
         # all weights sum to N, so what the take-all items do not hold is left for the pool
         cap = float(frame.N - weights[: selection.n - sampled].sum())
-        return _FittedSRSMean(selection, self.interval, self.fpc, sampled, pool, kind, weights, cap)
+        return _FittedSRSMean(selection, names, strict, self.fpc, sampled, pool, kind, weights, cap)

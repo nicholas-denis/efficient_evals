@@ -32,6 +32,46 @@ class ItemWeightsError(ValueError):
 
 
 @dataclass(frozen=True)
+class Interval:
+    """One interval for one system, and what it rests on."""
+
+    lower: float
+    upper: float
+    kind: IntervalKind
+
+
+@dataclass(frozen=True)
+class Bounds:
+    """One interval per system: `lower` and `upper` hold one entry each."""
+
+    lower: FloatArray
+    upper: FloatArray
+    kind: IntervalKind
+
+
+def interval_names(
+    asked: str | Sequence[str] | None, known: Sequence[str]
+) -> tuple[tuple[str, ...], bool]:
+    """The intervals to compute, and whether they were asked for by name.
+
+    asked  one name (only that interval is computed), several names, or None for every
+           interval in `known`
+    When the names were asked for, one that cannot be computed is an error. When they were not
+    (None), an interval that does not apply to the scores at hand is left out.
+    """
+    if asked is None:
+        return tuple(known), False
+    names = (asked,) if isinstance(asked, str) else tuple(asked)
+    if not names:
+        raise ValueError("name at least one interval, or leave the option out for all of them")
+    for name in names:
+        if name not in known:
+            choices = ", ".join(f"'{k}'" for k in known)
+            raise ValueError(f"unknown interval '{name}'; use one or several of {choices}")
+    return tuple(dict.fromkeys(names)), True
+
+
+@dataclass(frozen=True)
 class Result:
     """An estimate of a system's mean score over the whole frame.
 
@@ -41,6 +81,9 @@ class Result:
       assumed  computed as if the items were a simple random sample when they were not;
                nothing guarantees its coverage
       none     no interval
+
+    An estimator may compute several intervals. `interval` is then the first one asked for
+    and `intervals` holds all of them by name, each with its own kind.
     """
 
     estimate: float
@@ -52,6 +95,8 @@ class Result:
     level: float | None = None
     se: float | None = None
     details: Mapping[str, Any] = field(default_factory=dict)
+    # every interval the estimator computed, by name; `interval` is the first of them
+    intervals: Mapping[str, Interval] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if (self.interval is None) != (self.interval_kind == "none"):
@@ -81,6 +126,8 @@ class Results:
     level: float | None = None
     se: FloatArray | None = None
     details: Mapping[str, Any] = field(default_factory=dict)
+    # every interval the estimator computed, by name; `lower` and `upper` are the first
+    intervals: Mapping[str, Bounds] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         has_interval = self.lower is not None and self.upper is not None
@@ -92,6 +139,12 @@ class Results:
             values = getattr(self, name)
             if values is not None and values.shape != self.estimate.shape:
                 raise ValueError(f"{name} must have one value per system")
+        for name, bounds in self.intervals.items():
+            if (
+                bounds.lower.shape != self.estimate.shape
+                or bounds.upper.shape != self.estimate.shape
+            ):
+                raise ValueError(f"interval '{name}' must have one value per system")
 
     def __len__(self) -> int:
         return len(self.estimate)
@@ -112,6 +165,10 @@ class Results:
             level=self.level if interval is not None else None,
             se=se,
             details=self.details,
+            intervals={
+                name: Interval(float(b.lower[i]), float(b.upper[i]), b.kind)
+                for name, b in self.intervals.items()
+            },
         )
 
     @classmethod
@@ -135,6 +192,14 @@ class Results:
             level=first.level,
             se=None if all(r.se is None for r in results) else np.array(ses, dtype=np.float64),
             details=first.details,
+            intervals={
+                name: Bounds(
+                    np.array([r.intervals[name].lower for r in results], dtype=np.float64),
+                    np.array([r.intervals[name].upper for r in results], dtype=np.float64),
+                    one.kind,
+                )
+                for name, one in first.intervals.items()
+            },
         )
 
 
@@ -167,17 +232,28 @@ class Estimator(Protocol):
 
 
 def estimate_many(
-    fitted: FittedEstimator, scores: npt.ArrayLike, *, level: float = 0.95, method: str = ""
+    fitted: FittedEstimator,
+    scores: npt.ArrayLike,
+    *,
+    level: float = 0.95,
+    method: str = "",
+    known: Mapping[str, Any] | None = None,
 ) -> Results:
     """Estimates for several systems at once; `scores` is [system, chosen item].
 
     Uses the estimator's own `estimate_many` when it has one, and loops over systems otherwise.
+
+    known  the same systems' scores on other benchmarks, {task: (positions, scores)}. It is
+           handed to an estimator that says it uses it (`takes_known = True`: one whose
+           predictor learns across benchmarks) and ignored by the others.
     """
     matrix = np.asarray(scores, dtype=np.float64)
     if matrix.ndim != 2:
         raise ValueError(f"expected scores [system, item], got shape {matrix.shape}")
     batch = getattr(fitted, "estimate_many", None)
     if batch is not None:
+        if known is not None and getattr(fitted, "takes_known", False):
+            return cast(Results, batch(matrix, level=level, method=method, known=known))
         return cast(Results, batch(matrix, level=level, method=method))
     return Results.stack([fitted.estimate(row, level=level, method=method) for row in matrix])
 

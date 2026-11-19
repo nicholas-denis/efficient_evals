@@ -183,7 +183,7 @@ def test_srs_mean_supports_only_what_it_is_valid_for() -> None:
     with pytest.raises(ValueError, match="unknown interval"):
         SRSMean(interval="bogus")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="at least 2"):
-        srs_plan(1)
+        srs_plan(1, SRSMean(interval="t"))
     assert srs_plan(1, SRSMean(interval="exact")).estimate([1.0]).se is None
 
 

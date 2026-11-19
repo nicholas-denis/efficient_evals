@@ -25,8 +25,14 @@ class SRS:
     Every subset of size n of the pool is equally likely, so each item of the pool has
     inclusion probability n / (pool size). The pool is the frame minus `exclude`, which lets
     the same selector add a random sample to items another selector already chose.
+
+    as_seed  report the drawn items as taken with certainty (a take-all part). For a random
+             sample used as a seed: a predictor is fitted on it and a second random sample,
+             drawn from the remaining items, corrects the predictions. Given the first
+             draw, the estimate is unbiased over the second, whatever the first was.
     """
 
+    as_seed: bool = False
     needs_history: bool = False
     handles_item_weights: ClassVar[bool] = True  # the draw does not depend on the weights
 
@@ -48,6 +54,10 @@ class SRS:
         if not 1 <= n <= len(pool):
             raise ValueError(f"cannot draw {n} items from a pool of {len(pool)}")
         chosen = np.sort(rng.choice(pool, size=n, replace=False))
+        if self.as_seed:
+            return Part.take_all(
+                [frame.item_ids[j] for j in chosen], design="srs_seed", pool_size=len(pool)
+            )
         return Part.probability(
             [frame.item_ids[j] for j in chosen],
             n / len(pool),

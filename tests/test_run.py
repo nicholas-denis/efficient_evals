@@ -118,13 +118,13 @@ def config(home: Path, **changes: object) -> RunConfig:
 SRS_50 = {
     "name": "srs-50",
     "selectors": [{"kind": "srs"}],
-    "estimator": {"kind": "srs_mean"},
+    "estimator": {"kind": "srs_mean", "interval": "t"},
     "n": 50,
 }
 BESTRAND = {
     "name": "bestrand",
     "selectors": [{"kind": "bestrand", "probes": 3}],
-    "estimator": {"kind": "srs_mean", "assume_srs": True},
+    "estimator": {"kind": "srs_mean", "interval": "t", "assume_srs": True},
     "n": 40,
 }
 
@@ -388,12 +388,12 @@ def test_a_replay_study_with_own_models_as_targets_and_borrowed_history(home: Pa
                 {
                     "name": "srs-t",
                     "selectors": [{"kind": "srs"}],
-                    "estimator": {"kind": "srs_mean"},
+                    "estimator": {"kind": "srs_mean", "interval": "t"},
                 },
                 {
                     "name": "bestrand",
                     "selectors": [{"kind": "bestrand", "probes": 3}],
-                    "estimator": {"kind": "srs_mean", "assume_srs": True},
+                    "estimator": {"kind": "srs_mean", "interval": "t", "assume_srs": True},
                 },
             ],
         }
@@ -596,7 +596,7 @@ def test_a_leave_one_out_study(home: Path) -> None:
     bestrand = {
         "name": "bestrand",
         "selectors": [{"kind": "bestrand", "probes": 3}],
-        "estimator": {"kind": "srs_mean", "assume_srs": True},
+        "estimator": {"kind": "srs_mean", "interval": "t", "assume_srs": True},
     }
 
     def study(**changes: object) -> StudyConfig:
@@ -691,3 +691,82 @@ def test_an_interrupted_run_keeps_its_scores_and_starts_nothing_else(home: Path)
     rows = run_evaluations(config(home, on_error="continue"), backend)
     assert backend.calls == [("quiz", "acme/alpha", 130), ("quiz", "acme/beta", 200)]
     assert [(r.cached, r.called, r.status) for r in rows] == [(70, 130, "ok"), (0, 200, "ok")]
+
+
+def test_repeated_splits_of_the_models_run_here(home: Path) -> None:
+    from efficient_evals.data import SystemKey
+    from efficient_evals.evaluate import ReplayResult, StudyConfig, run_study
+
+    run_evaluations(config(home, models=MODELS), FakeBackend())  # three models, every item
+    # nine more models with full results under the benchmark's own definition
+    spec = load_definitions(home / "benchmarks.yaml")["quiz"]
+    cache = ResultCache(home / "cache")
+    extra = [SystemKey("lab", f"m{k}") for k in range(9)]
+    cache.add_block(
+        "quiz", spec.run_context(), [BlockRow(s) for s in extra], ITEMS, SIM.matrix.scores[50:59]
+    )
+    cache.close()
+
+    def study(**changes: object) -> StudyConfig:
+        settings: dict = {
+            "cache_dir": str(home / "cache"),
+            "definitions": str(home / "benchmarks.yaml"),
+            "benchmarks": ["quiz"],
+            "history_strict": False,
+            "own_split": {"targets": 4, "splits": 3, "seed": 1},
+            "exclude_models": ["lab/m8"],
+            "budgets": [20],
+            "replications": 6,
+            "seed": 3,
+            "methods": [
+                {
+                    "name": "srs",
+                    "selectors": [{"kind": "srs"}],
+                    "estimator": {"kind": "srs_mean", "interval": "t"},
+                    "budgets": [20, 45],
+                },
+                {
+                    "name": "seed-plus-25",
+                    "selectors": [{"kind": "srs", "as_seed": True}, {"kind": "srs", "n": 25}],
+                    "predictor": {"kind": "difficulty_curve"},
+                    "estimator": {
+                        "kind": "prediction_powered",
+                        "predictor_fit": "seed",
+                        "intervals": "t",
+                    },
+                },
+            ],
+            "save_replications": str(home / "replays"),
+        }
+        settings.update(changes)
+        return StudyConfig.model_validate(settings)
+
+    # borrowed: the 50 old systems; the models run here that are not targets are left out
+    lines: list[str] = []
+    (borrowed,) = run_study(study(), progress=lines.append)
+    assert (borrowed.targets, borrowed.history) == (11, 50)  # 12 models, one excluded
+    assert any("3 splits with 4 targets each; borrowed" in line for line in lines)
+    rows = {(r.method, r.n): r for r in borrowed.summaries}
+    assert set(rows) == {("srs", 20), ("srs", 45), ("seed-plus-25", 20)}
+    # a method that adds a sample of fixed size is compared with a random sample of the total
+    assert (rows["seed-plus-25", 20].n_used, rows["srs", 45].n_used) == (45, 45)
+    assert rows["seed-plus-25", 20].srs_rmse == pytest.approx(rows["srs", 45].srs_rmse)
+    assert rows["seed-plus-25", 20].estimator == "difference"
+    saved = ReplayResult.load(next((home / "replays").glob("*-seed-plus-25.npz")))
+    assert saved.error.shape == (1, 6, 12) and saved.used == (45,)  # 3 splits of 4 targets
+    assert all(f"{s.provider}/{s.model}" != "lab/m8" for s in saved.targets)
+    # each split draws its own items: the same targets in two splits get different estimates
+    assert len({tuple(saved.targets[i : i + 4]) for i in (0, 4, 8)}) == 3
+
+    # own: only the other models of the pool; mixed: both
+    (own,) = run_study(study(history_strict=True, save_replications=None))
+    assert (own.targets, own.history) == (11, 7)
+    (mixed,) = run_study(study(history_mix=True, save_replications=None))
+    assert (mixed.targets, mixed.history) == (11, 57)
+    with pytest.raises(ValueError, match="not both"):
+        study(leave_one_out=True)
+    with pytest.raises(ValueError, match="needs more"):
+        run_study(study(own_split={"targets": 11, "splits": 1}))
+    # a pool defined by another benchmark too: only models with full results on both count
+    (pooled,) = run_study(study(pool_benchmarks=["quiz", "quiz_covered"], save_replications=None))
+    assert pooled.targets == 11

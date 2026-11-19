@@ -10,8 +10,8 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,15 @@ from efficient_evals.method import Method
 from efficient_evals.suite import SuitePlan
 
 FloatArray = npt.NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class IntervalRecord:
+    """How one named interval did in a replay: arrays [budget, replication, target]."""
+
+    covered: npt.NDArray[np.bool_]
+    width: npt.NDArray[np.float32]
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +60,20 @@ class ReplayResult:
     seed: int
     seconds: float
     binary: bool = False  # whether every target score is 0 or 1
+    # every interval the estimator computed, by name; `covered` and `width` are the main one
+    intervals: Mapping[str, IntervalRecord] = field(default_factory=dict)
+    interval: str = ""  # the name of the main interval, when the estimator names it
+    # which estimator a prediction-powered method resolved to, at each budget: it can differ,
+    # because a predictor that is cross-fitted on few answers need not be on many
+    estimators: tuple[str, ...] = ()
+    # items actually evaluated at each budget: more than the budget for a method that adds
+    # a sample of fixed size. Empty means the budgets themselves
+    used: tuple[int, ...] = ()
+
+    @property
+    def estimator(self) -> str:
+        """The estimator used; several names joined by ' / ' if it differs between budgets."""
+        return " / ".join(dict.fromkeys(name for name in self.estimators if name))
 
     @property
     def replications(self) -> int:
@@ -70,6 +93,10 @@ class ReplayResult:
             "seed": self.seed,
             "seconds": self.seconds,
             "binary": self.binary,
+            "intervals": {name: record.kind for name, record in self.intervals.items()},
+            "interval": self.interval,
+            "estimators": list(self.estimators),
+            "used": list(self.used),
         }
         arrays: dict[str, npt.NDArray[Any]] = {
             "truth": self.truth,
@@ -80,6 +107,9 @@ class ReplayResult:
             values = getattr(self, name)
             if values is not None:
                 arrays[name] = values
+        for name, record in self.intervals.items():
+            arrays[f"covered__{name}"] = record.covered
+            arrays[f"width__{name}"] = record.width
         with out.open("wb") as handle:
             # numpy types the keyword arguments too narrowly for a dict of arrays
             np.savez_compressed(handle, meta=np.array(json.dumps(meta)), **arrays)  # type: ignore[arg-type]
@@ -107,6 +137,13 @@ class ReplayResult:
             seed=meta["seed"],
             seconds=meta["seconds"],
             binary=meta["binary"],
+            intervals={
+                name: IntervalRecord(data[f"covered__{name}"], data[f"width__{name}"], kind)
+                for name, kind in meta.get("intervals", {}).items()
+            },
+            interval=meta.get("interval", ""),
+            estimators=tuple(meta.get("estimators", ())),
+            used=tuple(meta.get("used", ())),
         )
 
 
@@ -139,6 +176,12 @@ class BudgetSummary:
     coverage_se: float | None
     coverage_p05: float | None  # 5th percentile over targets of each target's own coverage
     width: float | None  # mean interval width
+    interval: str = ""  # which interval the coverage and width are for, when it has a name
+    interval_kind: str = ""  # what that interval rests on: design, model, assumed
+    # items actually evaluated; more than n for a method that adds a sample of fixed size.
+    # srs_rmse and efficiency compare with a simple random sample of this many items
+    n_used: int = 0
+    estimator: str = ""  # which estimator a prediction-powered method resolved to
 
 
 class _Recorder:
@@ -156,9 +199,14 @@ class _Recorder:
         self.covered: npt.NDArray[np.bool_] | None = None
         self.width: npt.NDArray[np.float32] | None = None
         self.kind = "none"
+        self.named: dict[str, IntervalRecord] = {}
+        self.interval = ""
+        self.estimators = [""] * budgets
+        self.used = [0] * budgets
 
     def add(self, b: int, rep: int, results: Results) -> None:
         self.error[b, rep] = results.estimate - self.truth
+        self.used[b] = results.n
         if results.se is not None:
             if self.se is None:
                 self.se = np.full(self.shape, np.nan, dtype=np.float32)
@@ -170,6 +218,18 @@ class _Recorder:
                 self.kind = results.interval_kind
             self.covered[b, rep] = (results.lower <= self.truth) & (self.truth <= results.upper)
             self.width[b, rep] = results.upper - results.lower
+            self.interval = str(results.details.get("interval") or "")
+        self.estimators[b] = str(results.details.get("resolved") or "")
+        for name, bounds in results.intervals.items():
+            if name not in self.named:
+                self.named[name] = IntervalRecord(
+                    np.zeros(self.shape, dtype=bool),
+                    np.full(self.shape, np.nan, dtype=np.float32),
+                    bounds.kind,
+                )
+            record = self.named[name]
+            record.covered[b, rep] = (bounds.lower <= self.truth) & (self.truth <= bounds.upper)
+            record.width[b, rep] = bounds.upper - bounds.lower
 
     def result(
         self, method: str, budgets: Sequence[int], level: float, seed: int, seconds: float
@@ -191,6 +251,10 @@ class _Recorder:
             seconds=seconds,
             binary=self.targets.frame.weights is None
             and bool(((self.scores == 0) | (self.scores == 1)).all()),
+            intervals=dict(self.named),
+            interval=self.interval,
+            estimators=tuple(self.estimators),
+            used=tuple(self.used),
         )
 
     def _item_variance(self) -> FloatArray:
@@ -252,6 +316,11 @@ def replay_suite(
     `replay` gives on that task: each task's plan draws from the generator `replay` would use.
 
     Errors are measured per task against that task's own truth, and are never pooled over tasks.
+
+    A method whose predictor learns across benchmarks (`selected_sources`) is handed, for
+    each task, the targets' full results on the other tasks of the suite: the situation of
+    a system already run in full elsewhere and now evaluated on one more benchmark. Other
+    methods do not see them.
     """
     if replications < 1 or not budgets:
         raise ValueError("need at least one budget and one replication")
@@ -261,6 +330,14 @@ def replay_suite(
         task: _Recorder(targets[task], len(budgets), replications) for task in targets.task_names
     }
     frames = targets.frames
+    elsewhere = {  # built once, so that a predictor can tell it is asked the same thing again
+        task: {
+            other: (np.arange(frames[other].N), recorders[other].scores)
+            for other in recorders
+            if other != task
+        }
+        for task in recorders
+    }
     started = time.perf_counter()
     for b, n in enumerate(budgets):
         for rep in range(replications):
@@ -277,7 +354,9 @@ def replay_suite(
                 task: recorders[task].scores[:, frames[task].positions(plan.item_ids)]
                 for task, plan in plans.items()
             }
-            results = SuitePlan(method.name, plans).estimate_many(scores, level=level)
+            results = SuitePlan(method.name, plans).estimate_many(
+                scores, level=level, known=elsewhere if len(recorders) > 1 else None
+            )
             for task, recorder in recorders.items():
                 recorder.add(b, rep, results[task])
     seconds = (time.perf_counter() - started) / len(recorders)
@@ -323,6 +402,18 @@ def combine_targets(results: Sequence[ReplayResult]) -> ReplayResult:
         seed=first.seed,
         seconds=sum(result.seconds for result in results),
         binary=all(result.binary for result in results),
+        intervals={
+            name: IntervalRecord(
+                np.concatenate([result.intervals[name].covered for result in results], axis=2),
+                np.concatenate([result.intervals[name].width for result in results], axis=2),
+                record.kind,
+            )
+            for name, record in first.intervals.items()
+            if all(name in result.intervals for result in results)
+        },
+        interval=first.interval,
+        estimators=first.estimators,
+        used=first.used,
     )
 
 
@@ -348,8 +439,22 @@ def _rank_agreement(truth: FloatArray, error: FloatArray) -> FloatArray:
     return out
 
 
-def summarise(result: ReplayResult) -> list[BudgetSummary]:
-    """One row of accuracy measures per budget."""
+def summarise(result: ReplayResult, *, every_interval: bool = False) -> list[BudgetSummary]:
+    """One row of accuracy measures per budget.
+
+    The coverage and width of a row are those of the main interval. With `every_interval`, a
+    method that computed several intervals gets one row per budget and interval: the accuracy
+    columns repeat, and the coverage and width are those of the interval named in the row.
+    """
+    shown: list[tuple[str, str, Any, Any]] = [
+        (result.interval, result.interval_kind, result.covered, result.width)
+    ]
+    if every_interval:
+        shown += [
+            (name, record.kind, record.covered, record.width)
+            for name, record in result.intervals.items()
+            if name != result.interval
+        ]
     rows = []
     for b, n in enumerate(result.budgets):
         err = result.error[b].astype(np.float64)  # [replication, target]
@@ -359,36 +464,42 @@ def summarise(result: ReplayResult) -> list[BudgetSummary]:
         mae, mae_se = _mean_and_se(mae_per_replication)
         mse, mse_se = _mean_and_se((err**2).mean(axis=1))
         rmse = math.sqrt(mse)
-        srs_var = float(((1 - n / result.N) * result.item_variance / n).mean())
-        coverage = coverage_se = coverage_p05 = mean_width = None
-        if result.covered is not None and result.width is not None:
-            hit = result.covered[b].astype(np.float64)
-            coverage, coverage_se = _mean_and_se(hit.mean(axis=1))
-            coverage_p05 = float(np.percentile(hit.mean(axis=0), 5))
-            mean_width = float(result.width[b].mean())
-        rows.append(
-            BudgetSummary(
-                method=result.method,
-                n=n,
-                targets=len(result.targets),
-                replications=result.replications,
-                bias=bias,
-                bias_se=bias_se,
-                mae=mae,
-                mae_se=mae_se,
-                mae_p95=float(np.percentile(mae_per_replication, 95)),
-                rmse=rmse,
-                rmse_se=mse_se / (2 * rmse) if rmse > 0 else 0.0,
-                srs_rmse=math.sqrt(srs_var),
-                efficiency=srs_var / mse if mse > 0 else math.inf,
-                tau=tau,
-                tau_se=tau_se,
-                coverage=coverage,
-                coverage_se=coverage_se,
-                coverage_p05=coverage_p05,
-                width=mean_width,
+        m = result.used[b] if result.used else n  # items actually evaluated
+        srs_var = float(((1 - m / result.N) * result.item_variance / m).mean())
+        for name, kind, covered, width in shown:
+            coverage = coverage_se = coverage_p05 = mean_width = None
+            if covered is not None and width is not None:
+                hit = covered[b].astype(np.float64)
+                coverage, coverage_se = _mean_and_se(hit.mean(axis=1))
+                coverage_p05 = float(np.percentile(hit.mean(axis=0), 5))
+                mean_width = float(width[b].mean())
+            rows.append(
+                BudgetSummary(
+                    method=result.method,
+                    n=n,
+                    targets=len(result.targets),
+                    replications=result.replications,
+                    bias=bias,
+                    bias_se=bias_se,
+                    mae=mae,
+                    mae_se=mae_se,
+                    mae_p95=float(np.percentile(mae_per_replication, 95)),
+                    rmse=rmse,
+                    rmse_se=mse_se / (2 * rmse) if rmse > 0 else 0.0,
+                    srs_rmse=math.sqrt(srs_var),
+                    efficiency=srs_var / mse if mse > 0 else math.inf,
+                    tau=tau,
+                    tau_se=tau_se,
+                    coverage=coverage,
+                    coverage_se=coverage_se,
+                    coverage_p05=coverage_p05,
+                    width=mean_width,
+                    interval=name,
+                    interval_kind="" if coverage is None else kind,
+                    n_used=m,
+                    estimator=result.estimators[b] if result.estimators else "",
+                )
             )
-        )
     return rows
 
 
@@ -407,5 +518,7 @@ def format_summary(rows: Sequence[BudgetSummary]) -> str:
         )
         if r.coverage is not None and r.coverage_se is not None:
             line += f" {r.coverage:6.3f} {r.coverage_se:7.4f} {r.coverage_p05:6.3f} {r.width:6.3f}"
+            if r.interval:
+                line += f"  {r.interval} ({r.interval_kind})"
         lines.append(line)
     return "\n".join(lines)

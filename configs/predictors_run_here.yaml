@@ -1,0 +1,32 @@
+# The predictors themselves, arm 6a: the models run here, GSM8K and MMLU-Pro as two benchmarks
+# of one suite. Each model with full results on both is held out in turn; the other models
+# are the history. A small test bed: few candidates and one other benchmark to learn from.
+# The IRT predictor is left out: the other models are too few for an IRT fit.
+#
+#     uv run --no-sync python scripts/replay_predictors.py configs/predictors_run_here.yaml
+#
+# NOT RUN YET. Experiment 6 of docs/planned_experiments.md.
+# For each task, predictor and number n of observed items: the Brier score and log loss of the
+# predictions on the items that were not shown, the error of the benchmark score they imply,
+# and for selected_sources the number of history systems kept and how stable that choice is.
+# n = 0 shows nothing of the task: only predictors that learn elsewhere can do better than the
+# item mean there.
+
+cache_dir: data/cache
+definitions: configs/benchmarks.yaml
+benchmarks: [gsm8k, mmlu_pro]
+
+budgets: [0, 25, 50, 100, 200, 500]
+replications: 5
+seed: 0
+
+predictors:
+  - {name: item-mean, kind: item_mean}
+  - {name: curve, kind: difficulty_curve}
+  - {name: factor, kind: factor_model}
+  - {name: ridge, kind: score_vector_regression}
+  - {name: logistic, kind: logistic_score_vector_regression}
+  - {name: selected, kind: selected_sources, sources: null}
+  - {name: selected-both, kind: selected_sources, fit_on: both, sources: null}
+
+output: reports/predictors_run_here.csv

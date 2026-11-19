@@ -45,6 +45,10 @@ class _FittedScoreVector:
     clip: bool
     adaptive: bool = True
 
+    @property
+    def numbers_per_system(self) -> int:
+        return int(self.features.shape[1])  # one coefficient per history system
+
     def predict(
         self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
     ) -> FloatArray:
@@ -115,6 +119,10 @@ class _FittedLogisticScoreVector:
     folds: int
     seed: int
     adaptive: bool = True
+
+    @property
+    def numbers_per_system(self) -> int:
+        return int(self.features.shape[1])  # one coefficient per history system
 
     def model(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> LogisticFit:
         """The fitted regressions, one per system."""

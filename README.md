@@ -7,9 +7,15 @@ Requires Python 3.12 or newer; `.python-version` selects 3.12 for local developm
 interfaces (item frame, score matrix, splits, selections, estimators, methods, suites of
 tasks); five ways of choosing items (simple random sampling, BestRand, two kinds of anchor
 points, IRT anchors); five estimators (plain mean, random-sample mean with four intervals,
-anchor-weighted mean, p-IRT, gp-IRT), each of which can be given a forced interval; and replay
+anchor-weighted mean, p-IRT, gp-IRT), each of which can be given a forced interval; seven
+predictors, and estimators that combine their predictions with a sample (difference
+estimator, PPI with and without lambda, GREG, cross-fitted versions), for a random sample, a
+seed chosen by another method, or both together; and replay
 of any selector with any compatible estimator on cached results, driven by one YAML file. A
-first [report](reports/bestrand_coverage/index.html) is built from saved replications. The
+first [report](reports/bestrand_coverage/index.html) is built from saved replications; the
+report of the history experiment, `reports/analysis.html`, is built by
+`scripts/build_analysis.py` from whatever has finished. 
+[docs/tutorial.md](docs/tutorial.md) follows one study through the code step by step. The
 [Wiki](#wiki) explains each piece, and [docs/methods.md](docs/methods.md) explains how they fit
 together. Models can be run on benchmarks through Inspect, with every score cached so that
 nothing is ever called twice (see
@@ -692,7 +698,11 @@ interval needs no assumptions about the system: it is valid for a system unlike 
 the history. It needs no history at all.
 
 **How.** `Method("srs", (SRS(),), SRSMean(interval="t"))` in code, or
-`estimator: {kind: srs_mean, interval: t}` in a config. Four intervals are offered:
+`estimator: {kind: srs_mean, interval: t}` in a config. Four intervals are offered. `interval`
+(or `intervals`) takes one name, a list of names, or nothing: one name computes that interval
+only; a list computes each, the first being the result's main interval and all of them in
+`Result.intervals`; left out, every interval that applies is computed, `t` first (`exact`
+and `wilson` are left out for scores that are not right/wrong).
 
 | `interval` | Item scores | What it is |
 |---|---|---|
@@ -1154,12 +1164,202 @@ prediction is the model's fitted value, not the observed score). With the IRT pr
 [docs/predictor_plan.md](docs/predictor_plan.md) has the first measurements (simulated data
 only), further predictors worth adding, and how predictors relate to GREG-type estimators.
 
+### Estimators that use predictions: `PredictionPowered`, `PlugIn`
+
+**What.** An estimator that combines a system's scores on the chosen items with a
+predictor's predictions for every item. You choose three things, and the setup decides which
+estimator that is:
+
+1. how the items are chosen: a random sample, a seed chosen by another method (BestRand,
+   anchors, a fixed list), or a seed plus a random sample of what the seed left;
+2. a predictor (see the section above);
+3. for a predictor that uses the system's own answers, which answers it is fitted on.
+
+| The predictor's fit for this system uses | A random part is present | A seed only |
+|---|---|---|
+| none of the answers being corrected | `difference` | `classic_ppi` |
+| the observed answers | `greg` | `cross_ppi` |
+| the observed answers, cross-fitted | `cross_fitted_difference` | `cross_ppi` |
+
+```yaml
+methods:
+  - name: bestrand-plus-random-irt
+    selectors:
+      - {kind: bestrand, share: 0.6}    # the seed: taken with certainty
+      - {kind: srs, share: 0.4}         # a random sample of what the seed left
+    predictor: {kind: irt}
+    estimator:
+      kind: prediction_powered   # or ppi; works out which estimator the setup is
+      predictor_fit: seed        # observed | seed | cross_fit
+      lambda: 1                  # 1 | estimate | a number
+      intervals: [t, z]          # one name, a list, or left out for all that apply
+```
+
+| Option | Meaning |
+|---|---|
+| `predictor_fit: observed` | the predictor is fitted on every observed answer. With a random part this is GREG: weighted least squares of the scores on (1, prediction), calibrated to the number of items and the total of the predictions |
+| `predictor_fit: seed` | fitted on the seed answers only; the random part corrects predictions that do not depend on it. Exactly unbiased. Needs a seed and a random part |
+| `predictor_fit: cross_fit` | the answers being corrected are cut into `folds`; each is predicted by a fit that did not see it |
+| `lambda` | the coefficient on the predictions. 1 is the estimator itself, 0 the plain mean, `estimate` chooses it from the data (PPI++). Not for GREG, which fits its own slope |
+| `intervals` | `t`, `z`, and for classic PPI `ppi_paper` |
+
+Left out, `predictor_fit` is `observed`, with two exceptions. A predictor that fits many
+numbers per system for the answers observed (fewer than 20 answers per fitted number: the
+score-vector regressions always, the factor model below 320 answers, IRT below 20 answers per
+ability dimension) is cross-fitted. And with a seed only, a predictor fitted on the answers
+is always cross-fitted. `predictor_fit` is ignored for a predictor that uses none of the
+system's answers (the item mean; selected sources fitted on other benchmarks).
+
+`Results.details["resolved"]` and the `estimator` column of a study say which estimator was
+used. The names in the table can also be written as the `kind`; the setup must then be that
+estimator, or the config is refused with an explanation. `ppi_plus_plus` is `ppi` with
+`lambda: estimate`.
+
+**The formulas,** with C the seed (c items), R the other N - c items, s the random sample of r
+items from R, f the prediction and e = y - f:
+
+```
+difference    ( sum_C y + (N - c) * (mean_R f + mean_s e) ) / N
+              variance ((N - c) / N)^2 * (1 - r / (N - c)) * var_s(e) / r
+with lambda   mean_R f + mean_s e  becomes  mean_s y + lambda * (mean_R f - mean_s f)
+classic_ppi   mean_U f + mean_C e,  variance (1 - c / N) * var_C(e) / c
+greg          the fitted line of y on f, averaged over all N items
+```
+
+The seed's scores enter exactly, so only the random part contributes variance. The full
+derivations are in [docs/estimator_plan.md](docs/estimator_plan.md).
+
+**What the intervals rest on.**
+
+| Estimator | Interval kind | Why |
+|---|---|---|
+| `difference`, fixed lambda | `design`, exact | the predictions do not depend on the random sample |
+| `difference` with `lambda: estimate`, `greg`, `cross_fitted_difference` | `design`, approximate | something is fitted on the random sample |
+| `classic_ppi`, `cross_ppi` | `assumed` | right only if the seed items are exchangeable with the others |
+
+`ppi_paper` is the interval of the PPI papers. Its target is the mean of the distribution the
+items come from, not this benchmark's mean, so for our target it is wider than needed: in
+simulation it covered 96% to 99.5% where the `t` interval covered 95%.
+
+**`PlugIn`** (`kind: plug_in`) is the observed scores plus the predictions for every other
+item, for any predictor and any selection. No interval. With the IRT predictor it is p-IRT.
+
+**First simulation** (240 simulated systems of which 40 are targets, 400 items, 100
+replications; not a result on real data). The two GREG rows marked "forced" were run with
+`predictor_fit: observed` against the default, to show why the default is what it is:
+
+| Setup | n | Bias | MAE | Efficiency | Coverage (t) | Width |
+|---|---|---|---|---|---|---|
+| Random sample, mean | 200 | -0.000 | 0.0188 | 0.99 | 94.7% | 0.092 |
+| Random sample, difference, item mean | 200 | -0.001 | 0.0175 | 1.14 | 94.7% | 0.086 |
+| Random sample, GREG, difficulty curve | 200 | -0.001 | 0.0176 | 1.14 | 94.6% | 0.086 |
+| Random sample, GREG forced, factor model (16 numbers per system) | 60 | +0.002 | 0.0478 | 0.86 | 83.8% | 0.172 |
+| Random sample, GREG forced, score-vector regression | 200 | +0.003 | 0.0240 | 0.61 | 45.3% | 0.036 |
+| Random sample, cross-fitted, score-vector regression | 200 | -0.000 | 0.0198 | 0.88 | 95.0% | 0.099 |
+| BestRand seed only, classic PPI, item mean | 200 | -0.000 | 0.0174 | 1.17 | 95.2% | 0.086 |
+| BestRand seed + random sample (half each), mean | 200 | +0.001 | 0.0229 | 0.66 | 94.9% | 0.114 |
+
+Three things to take from it. GREG's interval fails when the predictor fits many numbers per
+system, which is why those setups are cross-fitted by default. A good interval does not make
+a predictor useful: the cross-fitted score-vector regression is honest and less accurate than
+a plain random sample here. And a seed plus a random sample pays for its interval: with half
+the budget in the seed, the random part is half as large, and efficiency against a random
+sample of the full budget falls to about 0.66 unless the predictions make up for it.
+
+**Things to know.**
+
+- A seed plus a random sample needs `share` on every selector (they sum to 1). A budget of 100
+  with shares 0.6 and 0.4 gives 60 and 40 items. Or give the random part a size of its own:
+  `selectors: [{kind: bestrand}, {kind: srs, n: 50}]` takes the budget for the seed and adds
+  50 random items, whatever the budget. A study then compares the method with a simple
+  random sample of the total (the `n_used` column), not of the budget.
+- A random sample can be the seed: `{kind: srs, as_seed: true}` followed by a second random
+  sample. The predictor is fitted on the first and corrected on the second.
+- `selected_sources` needs the system's results on other benchmarks. A study of a suite
+  (`suites:` in the config) hands them over: for each task, every target's full results on
+  the other tasks. In code, `Plan.estimate(y, known=...)` and
+  `SuitePlan.estimate_many(scores, known=...)` take them. A single-task replay and a run
+  (`scripts/run.py`) do not pass them on yet.
+- The estimate itself is not clipped to [0, 1]; the interval is clipped to the range the truth
+  can lie in given the seed's scores.
+- Frames with item weights are refused.
+- A run (`scripts/run.py`) writes the main interval as before, plus the columns `interval` (its
+  name), `intervals` (every interval, as JSON) and `estimator` (what the setup resolved to).
+
+### The report of the history experiment: `scripts/build_analysis.py`
+
+**What.** One self-contained HTML page of the results of the history experiment (the four
+studies `configs/replay_models_run_here_<arm>.yaml`; see
+[docs/planned_experiments.md](docs/planned_experiments.md)):
+
+```bash
+uv run --no-sync python scripts/build_analysis.py            # writes reports/analysis.html
+uv run --no-sync python scripts/build_analysis.py --demo --out /tmp/demo.html
+```
+
+It reads each arm's summary CSV, and for an arm that is still running the methods saved so
+far, so it can be built at any time; the page says which parts are complete. The file needs
+no network and no other file.
+
+| Section | Content |
+|---|---|
+| 1 | What was run, what has finished, how to read the four measures |
+| 2 | The ways of choosing items with the plain mean: error with error bars, efficiency, and the coverage or width of the t, z, exact and Wilson intervals |
+| 3 | For one selector: every predictor and estimator, by efficiency, MAE, coverage, width or bias |
+| 4 | Every method in a table sorted by clicking a column, with filters, and efficiency plotted against coverage |
+| 5 | The four histories side by side, method by method |
+| 6 | A seed alone against a seed plus 50 random items |
+
+At the top of the page: the benchmark, the history, the interval (t, z, exact, Wilson) and
+the theme. The interval choice sets which interval's coverage and width sections 3 to 6 show;
+error, efficiency and bias do not depend on it. A method that has no such interval shows no
+dot. A link can open a given view: `analysis.html#interval=wilson&selector=bestrand&measure=coverage`.
+
+`--demo` fills the page with made-up numbers for every arm and method, to test the page
+itself. Such a page carries a banner on every screen. Never present it as results.
+
+**Why.** The four measures only mean something together and side by side across methods;
+a page built by one command from whatever has finished keeps the results and their
+presentation from drifting apart.
+
+### Replaying predictors: `replay_predictors`, `scripts/replay_predictors.py`
+
+**What.** A replay of the predictors alone, with no estimator: how good are the predictions?
+For each task, predictor and number n of observed items, the target systems' scores on n
+random items are shown to the predictor, together with their full results on the other tasks
+(for a predictor that learns across benchmarks), and the predictions for the items that were
+not shown are compared with the scores.
+
+```bash
+uv run --no-sync python scripts/replay_predictors.py configs/predictors_leaderboard_suite.yaml
+```
+
+| Column | Meaning |
+|---|---|
+| `brier` | mean squared difference between prediction and score on the unseen items |
+| `log_loss` | the logarithmic score there |
+| `score_mae`, `score_bias` | error of the benchmark score the predictions imply, keeping the observed scores (the plug-in estimate) |
+| `mean_mae` | the same error for the plain mean of the n observed items |
+| `selected`, `stable` | for `selected_sources`: history systems kept per target, and the share of them kept in every resample |
+
+**How.** The config gives `suite` (cached tasks, replayed on the systems they share and
+divided by `split`) or `benchmarks` (benchmarks run here: every model with full results on all
+of them is held out in turn, the others are the history), `budgets` (0 shows nothing of the
+task), `replications` and a list of `predictors`. `hold_out` limits which tasks are predicted.
+
+**Why.** An estimator can hide a bad predictor (the correction does the work) or be blamed for
+one. This looks at the predictions directly, including what a predictor can say before a
+single item of the benchmark is run.
+
 ### Replay: `replay`, `summarise`
 
 **What.** `replay(method, targets, budgets, history=..., replications=1000)` pretends to
 evaluate every target system many times. For each budget and replication it lets the method
 choose items, looks up the targets' scores on them, and records the error of each estimate and
-whether its interval contained the truth. `summarise` turns that into one row per budget.
+whether its interval contained the truth. `summarise` turns that into one row per budget;
+with `every_interval=True`, one row per budget and interval when the estimator computed
+several. A study's CSV is written that way, with the columns `interval`, `interval_kind` and
+`estimator` (which estimator a prediction-powered method resolved to).
 
 A replay can be kept: `result.save(path)` writes every replication to one compressed file and
 `ReplayResult.load(path)` reads it back. From a saved replay, `efficient_evals.evaluate.coverage`
@@ -1301,6 +1501,18 @@ selectors:
 estimator: {kind: mean}
 ```
 
+Two optional keys. `predictor: {kind: ...}` names the predictor of an estimator that uses
+one. `share` on each selector divides a budget between several selectors:
+
+```yaml
+name: seed-plus-random
+selectors:
+  - {kind: bestrand, share: 0.6}
+  - {kind: srs, share: 0.4}
+predictor: {kind: difficulty_curve}
+estimator: {kind: prediction_powered}
+```
+
 **Why.** Studies compare many methods at many sizes. Naming them in a config keeps a study
 reproducible and keeps the method list out of the code. New kinds are registered with
 `registry.register_selector` and `registry.register_estimator`.
@@ -1335,12 +1547,29 @@ output: reports/replay_example.csv
 | `suites` | Groups of cached tasks replayed together: `name`, `tasks` (names or full entries) and a `context` shared by them. Needed by methods with `scope: suite` or `ability: suite`; any method can run in one |
 | `benchmarks`, `definitions`, `history_strict` | Benchmarks that were run here through Inspect, by name from the definitions file. The targets are the models with full results under the benchmark's own definition. With `history_strict: false` the history is the benchmark's borrowed history and every such model is a target; with `true` those models are split into history and targets |
 | `leave_one_out`, `history_mix` | For `benchmarks`. `leave_one_out: true` makes each model with full results the target in turn, with a history built without it: the other models run here (`history_strict: true`), the borrowed history (`false`), or both stacked (`history_mix: true`). The summary pools the held-out models |
+| `own_split`, `pool_benchmarks`, `exclude_models` | For `benchmarks`. `own_split: {targets: 10, splits: 10, seed: 0}` draws 10 of the models run here as targets, ten times; the others are history if the arm uses them (`history_strict: true`: they alone; `history_mix: true`: stacked with the borrowed history; both false: left out). Every split draws its own items, and the rows summarise all splits together. `pool_benchmarks` keeps only the models with full results on all the benchmarks named, so that several benchmarks are studied on the same models; `exclude_models` leaves models out by `provider/model` |
 | `split` | `kind` (`random`, `chronological`, `top_score`), `targets` (a share or a count), `seed`, `max_targets` |
 | `budgets` | Items to evaluate per system. Whole numbers are counts; numbers with a decimal point are shares of the task (`0.05` is 5%) |
 | `replications`, `level`, `seed` | Repetitions per budget, confidence level, random seed |
 | `methods` | Each as in [Methods from a config](#methods-from-a-config-build_method). The interval is an option of the estimator. A method may add `replications` to use its own number |
 | `output` | Optional CSV with one row per task, method and budget (and a `suite` column, empty for a task on its own) |
 | `save_replications` | Optional folder that receives every replication: one file per task and method, plus `index.json` with the config |
+
+A method entry may carry `replications` and `budgets` of its own, which override the study's
+for that method: slow methods get fewer replications, and a random sample can be run at the
+total number of items another method uses.
+
+The output has one row per task, method and budget, and one per interval when a method
+computes several. Besides the accuracy columns it has `interval` and `interval_kind` (which
+interval the row's coverage and width are for, and what it rests on), `n_used` (the items
+actually evaluated, which is what efficiency is computed against) and `estimator` (what a
+prediction-powered method resolved to).
+
+**Stopping and resuming.** With `save_replications` set, each method's result is saved as soon
+as it finishes on a task, and each IRT fit as soon as it is made (`irt.cache_dir`). Running
+the same command again reloads what is saved and computes the rest. A saved result is reused
+only if everything that determines its numbers is unchanged: the method, the data, the
+split, the budgets, the replications and the seed.
 
 **Why.** Every choice that affects a number is in one file, so a config plus the cache
 reproduces a result exactly, and changing the interval or the budgets is a one-line edit. A
@@ -1570,17 +1799,22 @@ also run on it, so they need no downloaded data.
 | Piece | Status |
 |---|---|
 | Results of the leave-one-out test on the models run here, of the focused draw, and of the realistic splits | planned: [docs/planned_experiments.md](docs/planned_experiments.md) |
-| Estimators that correct predictions with a random sample (PPI, PPI++, GREG-type) | next stage; the predictors they need exist: [docs/predictor_plan.md](docs/predictor_plan.md) |
+| Prediction-powered estimators on real data | built and checked on simulated data; no study on cached benchmarks or on the models run here yet |
+| Results on other benchmarks handed to `selected_sources` in a single-task replay or a run | not yet; a study of a suite does it |
+| The history experiment on the models run here (four arms) | running; `scripts/build_analysis.py` builds its report, `reports/analysis.html`, from whatever has finished: [docs/planned_experiments.md](docs/planned_experiments.md) |
+| Reference check of the PPI formulas against the PPI authors' package | not yet |
 | Active and adaptive selection (active inference, adaptive testing) | the stage after |
 | Item weights in the tinyBenchmarks methods, BestRand and anchor points | the abstraction is in; these methods have not opted in yet |
 | Stratified sampling by sub-task (the natural design under balance weights) | deferred until the stages above are done; item weights stay off by default |
 | Full study harness: config-driven runs, results tables, plots | alongside the methods |
 | IFEval through Inspect | left out: its scorer needs a package that is not on PyPI |
 | Running a suite of benchmarks with a shared ability (joint tinyBenchmarks) on live models | not yet; one benchmark at a time works |
-| Estimator for mixed selections, giving intervals to the history-based methods | later, with prediction-powered inference |
 
 [docs/methods.md](docs/methods.md) explains how all the pieces interact and how to add a
 selector or an estimator of your own.
+
+[docs/tutorial.md](docs/tutorial.md) follows one study from the command line to the last
+number, file by file and function by function: start there to learn how the code executes.
 
 ## Layout
 
@@ -1588,23 +1822,30 @@ selector or an estimator of your own.
 src/efficient_evals/
   data/       # result cache; item frame, item weights, score matrix, suite, splits, simulated data
   select/     # parts, selections, the selector interface; SRS, BestRand, anchor points (three kinds), ...
-  estimate/   # results, the estimator interface; Mean, SRSMean, WeightedMean, PIRT, GPIRT, intervals
+  estimate/   # results, the estimator interface; Mean, SRSMean, WeightedMean, PIRT, GPIRT, PredictionPowered, PlugIn, intervals
   method.py   # Method (selectors + estimator) and Plan
   suite.py    # SuitePlan and plan_suite: a plan per task of a suite, estimated together
   registry.py # build a method from a config dict
   models/     # IRT: fitting through py-irt (one task or a suite), ability of a new system
-  predict/    # predictors of a system's score on every item: item mean, IRT, regression, factor model
-  evaluate/   # replay and its summary; studies driven by a YAML config; coverage from saved replays
+  predict/    # predictors of a system's score on every item: item mean, difficulty curve, IRT, factor
+              # model, score-vector regressions, selected sources
+  evaluate/   # replay and its summary; studies driven by a YAML config; the replay of predictors;
+              # coverage from saved replays
   run/        # running models on benchmarks: configs, history, the cache-then-run loop
   adapters/   # inspect.py: the Inspect backend. The only place that imports Inspect
 configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies;
               # benchmarks.yaml: what each benchmark is; run_*.yaml: runs of models; item_maps/
-reports/      # summary tables written by studies; bestrand_coverage/index.html, a full report
+reports/      # summary tables written by studies; analysis.html, the report of the history
+              # experiment; bestrand_coverage/index.html, an earlier report
 scripts/      # fetch_*.py, build_cache.py: data; replay.py, summarize_study.py: studies of methods;
-              # run.py, item_maps.py: running models through Inspect; report_*.py, check_*.py
+              # replay_predictors.py: predictors on their own; build_analysis.py (with
+              # analysis_template.html): the report; run.py, item_maps.py: running models through
+              # Inspect; report_*.py, check_*.py
 tests/        # automated tests
-docs/         # methods.md: how the code fits together and how to extend it; results and design notes per
-              # method; planned_experiments.md: what is to be run next and why
+docs/         # tutorial.md: one study followed from the command line to the last number;
+              # methods.md: how the code fits together and how to extend it; estimator_plan.md and
+              # predictor_plan.md: the designs; results per method; planned_experiments.md: what is
+              # run and why
 data/         # local datasets and cache, excluded from git
 ```
 

@@ -15,7 +15,11 @@ from efficient_evals.evaluate.study import needs_suite
 from efficient_evals.registry import build_method
 
 CONTEXT = {"harness": "sim", "score": "correctness"}
-SRS_T = {"name": "srs-t", "selectors": [{"kind": "srs"}], "estimator": {"kind": "srs_mean"}}
+SRS_T = {
+    "name": "srs-t",
+    "selectors": [{"kind": "srs"}],
+    "estimator": {"kind": "srs_mean", "interval": "t"},
+}
 ANCHORS = {
     "name": "anchors",
     "selectors": [{"kind": "anchor_points_score_vector", "sources": 20, "trials": 2}],

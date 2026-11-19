@@ -107,6 +107,10 @@ class RunRow:
     log: str | None
     task: str
     context: str  # the benchmark definition the scores are cached under, as JSON
+    interval: str = ""  # the name of the interval in `lower` and `upper`, when it has one
+    # every interval the estimator computed, as JSON: {name: [lower, upper, kind]}
+    intervals: str = ""
+    estimator: str = ""  # which estimator a prediction-powered method resolved to
 
 
 def dataset_items(
@@ -268,6 +272,20 @@ def run_evaluations(
                         log=log,  # noqa: B023
                         task=spec.task,  # noqa: B023
                         context=json.dumps(context, sort_keys=True),  # noqa: B023
+                        interval=""
+                        if estimate is None
+                        else str(estimate.details.get("interval") or ""),
+                        intervals=""
+                        if estimate is None or not estimate.intervals
+                        else json.dumps(
+                            {
+                                name: [one.lower, one.upper, one.kind]
+                                for name, one in estimate.intervals.items()
+                            }
+                        ),
+                        estimator=""
+                        if estimate is None
+                        else str(estimate.details.get("resolved") or ""),
                     )
 
                 if missing and config.dry_run:

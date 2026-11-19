@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 class _FittedItemMean:
     means: FloatArray
     adaptive: bool = False
+    numbers_per_system: int = 0
 
     def predict(
         self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
@@ -48,6 +49,10 @@ class ItemMean:
 class _FittedIRT:
     model: IRTModel
     adaptive: bool = True
+
+    @property
+    def numbers_per_system(self) -> int:
+        return self.model.dims  # the ability, one number per dimension
 
     def predict(
         self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None

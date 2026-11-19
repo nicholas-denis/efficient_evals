@@ -26,7 +26,7 @@ Needs PyTorch for the fit (the `irt` extra brings it).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -80,6 +80,22 @@ def fit_factors(
     )
 
 
+_KEPT: list[tuple[Any, tuple[FloatArray, FloatArray, FloatArray]]] = []
+
+
+def _remembered(
+    content: Any, compute: Callable[[], tuple[FloatArray, FloatArray, FloatArray]]
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """`compute()`, or what it returned the last time for the same content."""
+    for known, value in _KEPT:
+        if known == content:
+            return value
+    value = compute()
+    _KEPT.append((content, value))
+    del _KEPT[:-4]
+    return value
+
+
 @dataclass(frozen=True)
 class _FittedFactorModel:
     items: FloatArray  # [item, k]
@@ -87,6 +103,10 @@ class _FittedFactorModel:
     prior_covariance: FloatArray  # [k, k]
     inference: str
     adaptive: bool = True
+
+    @property
+    def numbers_per_system(self) -> int:
+        return int(self.items.shape[1])  # the system's vector
 
     def vectors(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> FloatArray:
         """Each system's vector given its answers: [system, k]."""
@@ -97,15 +117,42 @@ class _FittedFactorModel:
         return self._map(seen, values)
 
     def _map(self, seen: FloatArray, values: FloatArray) -> FloatArray:
+        """The most probable vector of each system: Newton steps on the log posterior.
+
+        The log posterior is concave, but a full Newton step can still overshoot (a system
+        with few answers, a long vector), and without a check the iteration then runs off to
+        vectors that predict 0 or 1 everywhere. A step that does not improve the log posterior
+        is halved until it does.
+        """
         precision = np.linalg.inv(self.prior_covariance)
+
+        def log_posterior(u: FloatArray) -> FloatArray:  # per system, up to a constant
+            z = u @ seen.T
+            d = u - self.prior_mean
+            fit = (values * z - np.logaddexp(0.0, z)).sum(axis=1)
+            out: FloatArray = fit - 0.5 * np.einsum("sk,kl,sl->s", d, precision, d)
+            return out
+
         u = np.tile(self.prior_mean, (len(values), 1))  # [system, k]
+        best = log_posterior(u)
         for _ in range(50):
             p = _sigmoid(u @ seen.T)  # [system, n]
             gradient = (values - p) @ seen - (u - self.prior_mean) @ precision
             hessian = np.einsum("sn,nk,nl->skl", p * (1 - p), seen, seen) + precision
             step = np.linalg.solve(hessian, gradient[:, :, None])[:, :, 0]
-            u = u + step
-            if float(np.abs(step).max()) < 1e-8:
+            scale = np.ones(len(u))
+            for _ in range(40):
+                trial = u + scale[:, None] * step
+                value = log_posterior(trial)
+                worse = value < best - 1e-12
+                if not worse.any():
+                    break
+                scale = np.where(worse, scale / 2, scale)
+            accepted = value >= best - 1e-12
+            moved = np.where(accepted[:, None], scale[:, None] * step, 0.0)
+            u = u + moved
+            best = np.where(accepted, value, best)
+            if float(np.abs(moved).max()) < 1e-8:
                 break
         return u
 
@@ -187,5 +234,13 @@ class FactorModel:
             covariance = np.atleast_2d(np.cov(systems.T)) + 1e-6 * np.eye(self.rank)
             return items, systems.mean(axis=0), covariance
 
-        items, mean, covariance = past.cached(key, fit)  # one fit per history and settings
+        # one fit per history and settings. A leave-one-out study builds an equal history for
+        # every held-out system, so the last few fits are also kept by content
+        content = (
+            key,
+            past.systems,
+            past.frame.item_ids,
+            float(np.asarray(past.scores, dtype=np.float64).sum()),
+        )
+        items, mean, covariance = past.cached(key, lambda: _remembered(content, fit))
         return _FittedFactorModel(items, mean, covariance, self.inference)

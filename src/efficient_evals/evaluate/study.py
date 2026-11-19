@@ -81,6 +81,8 @@ from .replay import (
     summarise,
 )
 
+SPLIT_STRIDE = 1_000_003  # added to the seed once per split of the models run here
+
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")  # a misspelt key is an error, not silently ignored
@@ -136,6 +138,20 @@ class SplitSpec(_Strict):
     max_targets: int | None = Field(default=None, ge=1)  # use only the first so many targets
 
 
+class OwnSplitSpec(_Strict):
+    """Repeated random splits of the models run here into targets and history.
+
+    For each of `splits` splits, `targets` models are drawn at random as targets. The others
+    are history when the study uses them (`history_strict: true`: they alone; `history_mix:
+    true`: stacked with the borrowed history) and are left out otherwise. Every split replays
+    every method with its own item draws, and the results are summarised over all splits.
+    """
+
+    targets: int = Field(default=10, ge=1)
+    splits: int = Field(default=10, ge=1)
+    seed: int = 0
+
+
 class StudyConfig(_Strict):
     """Everything that defines a replay study."""
 
@@ -156,6 +172,13 @@ class StudyConfig(_Strict):
     # is built without it. Without this, a study has no models of its own left for history
     # unless it splits them (history_strict: true)
     leave_one_out: bool = False
+    # for `benchmarks`: repeated random splits of the models run here (see OwnSplitSpec)
+    own_split: OwnSplitSpec | None = None
+    # for `benchmarks`: a model counts only if it has full results on all of these benchmarks
+    # too, so that several benchmarks are studied on the same models
+    pool_benchmarks: list[str] = Field(default_factory=list)
+    # for `benchmarks`: models left out altogether, as "provider/model"
+    exclude_models: list[str] = Field(default_factory=list)
     split: SplitSpec = Field(default_factory=SplitSpec)
     # items per system: whole numbers are counts, numbers with a decimal point are shares of the task
     budgets: list[int | float] = Field(min_length=1)
@@ -175,10 +198,14 @@ class StudyConfig(_Strict):
                 raise ValueError(f"a budget given as a share must lie in (0, 1], got {budget}")
             if not isinstance(budget, float) and budget < 1:
                 raise ValueError(f"a budget given as a count must be at least 1, got {budget}")
-        if self.history_mix and (self.history_strict or not self.leave_one_out):
+        if self.leave_one_out and self.own_split is not None:
+            raise ValueError("give leave_one_out or own_split, not both")
+        held_out = self.leave_one_out or self.own_split is not None
+        if self.history_mix and (self.history_strict or not held_out):
             raise ValueError(
-                "history_mix needs history_strict: false and leave_one_out: true: without "
-                "leave-one-out every model run here is a target and none is left to mix in"
+                "history_mix needs history_strict: false and leave_one_out: true or an "
+                "own_split: otherwise every model run here is a target and none is left to "
+                "mix in"
             )
         if not self.tasks and not self.suites and not self.benchmarks:
             raise ValueError("a study needs at least one task, suite or benchmark")
@@ -192,9 +219,11 @@ class StudyConfig(_Strict):
             )
         names = []
         for entry in self.methods:
-            method_config, replications = split_method(entry)
+            method_config, replications, own_budgets = split_method(entry)
             if replications is not None and replications < 1:
                 raise ValueError("a method's replications must be at least 1")
+            if own_budgets is not None and (not own_budgets or min(own_budgets) < 1):
+                raise ValueError("a method's budgets must be item counts of at least 1")
             method = build_method(method_config)  # also validates the method
             names.append(str(method.name))
             if self.tasks and needs_suite(method_config):
@@ -224,11 +253,23 @@ class TaskResult:
     suite: str = ""  # the suite the task was replayed in; empty for a task on its own
 
 
-def split_method(entry: Mapping[str, Any]) -> tuple[dict[str, Any], int | None]:
-    """A method entry of a study config: the method itself, and its own replications if given."""
+def split_method(
+    entry: Mapping[str, Any],
+) -> tuple[dict[str, Any], int | None, list[int] | None]:
+    """A method entry of a study config: the method itself, and its own replications and budgets.
+
+    `replications` and `budgets` on a method override the study's for that method. Budgets of
+    its own let one method be run at sizes the others are not (a random sample at the total
+    number of items another method uses, say).
+    """
     method_config = dict(entry)
     replications = method_config.pop("replications", None)
-    return method_config, None if replications is None else int(replications)
+    budgets = method_config.pop("budgets", None)
+    return (
+        method_config,
+        None if replications is None else int(replications),
+        None if budgets is None else [int(n) for n in budgets],
+    )
 
 
 def needs_suite(method_config: Mapping[str, Any]) -> bool:
@@ -371,9 +412,10 @@ def _run_task(
     budgets = resolve_budgets(config.budgets, scores.frame.N)
     summaries: list[BudgetSummary] = []
     for entry in config.methods if budgets else []:
-        method_config, own_replications = split_method(entry)
+        method_config, own_replications, own_budgets = split_method(entry)
         method = build_method(method_config)
         replications = own_replications or config.replications
+        mine = budgets if own_budgets is None else resolve_budgets(own_budgets, scores.frame.N)
         name = f"{spec.task}-{scope_hash(spec.task, context)[:8]}-{method.name}.npz"
         signature = {  # everything that determines the numbers of this replay
             "task": spec.task,
@@ -382,7 +424,7 @@ def _run_task(
             "split": config.split.model_dump(),
             "targets": [[s.provider, s.model] for s in targets.systems],
             "history": history.n_systems,
-            "budgets": budgets,
+            "budgets": mine,
             "replications": replications,
             "seed": config.seed,
             "level": config.level,
@@ -397,7 +439,7 @@ def _run_task(
                 outcome = replay(
                     method,
                     targets,
-                    budgets,
+                    mine,
                     history=history,
                     replications=replications,
                     seed=config.seed,
@@ -421,7 +463,7 @@ def _run_task(
                     "targets": targets.n_systems,
                 }
             )
-        rows = summarise(outcome)
+        rows = summarise(outcome, every_interval=True)
         summaries.extend(rows)
         say(format_summary(rows))
     return TaskResult(
@@ -437,29 +479,21 @@ def _run_task(
     )
 
 
-def _run_benchmark(
-    config: StudyConfig,
-    store: ResultCache,
-    name: str,
-    saved: list[dict[str, Any]],
-    say: Callable[[str], None],
-) -> TaskResult:
-    """Replay every method on a benchmark that was run here, with its own models as targets."""
-    started = time.perf_counter()
-    specs = load_definitions(config.definitions)
-    if name not in specs:
-        raise ValueError(f"benchmark '{name}' is not defined in {config.definitions}")
-    spec = specs[name]
+def benchmark_results(
+    store: ResultCache, cache_dir: str | Path, spec: Any, name: str
+) -> tuple[dict[str, Any], list[str], ItemFrame, Any]:
+    """A benchmark run here: its context, all its items, its frame, and its full results.
+
+    The last is a score matrix of the models that have a score on every item of the frame
+    under the benchmark's own definition. Raises if the benchmark has not been run, or if no
+    model has full results.
+    """
     context = (
         spec.run_context()
         if spec.runnable
         else resolve_cached_context(store, spec.task, spec.context)
     )
-    listing = (
-        Path(config.cache_dir)
-        / "frames"
-        / f"{spec.task}-{scope_hash(spec.task, context)[:12]}.json"
-    )
+    listing = Path(cache_dir) / "frames" / f"{spec.task}-{scope_hash(spec.task, context)[:12]}.json"
     if spec.runnable and not listing.exists():
         raise ValueError(
             f"benchmark '{name}' has not been run under this definition yet; run models on "
@@ -481,9 +515,43 @@ def _run_benchmark(
             f"no model has full results on '{name}' under this definition; run models on every "
             "item first (scripts/run.py with no method)"
         )
+    return context, all_items, frame, own
+
+
+def _run_benchmark(
+    config: StudyConfig,
+    store: ResultCache,
+    name: str,
+    saved: list[dict[str, Any]],
+    say: Callable[[str], None],
+) -> TaskResult:
+    """Replay every method on a benchmark that was run here, with its own models as targets."""
+    started = time.perf_counter()
+    specs = load_definitions(config.definitions)
+    if name not in specs:
+        raise ValueError(f"benchmark '{name}' is not defined in {config.definitions}")
+    spec = specs[name]
+    context, all_items, frame, everyone = benchmark_results(store, config.cache_dir, spec, name)
+    # the pool: models with full results here, and on the other benchmarks asked for
+    allowed = set(everyone.systems)
+    for other in config.pool_benchmarks:
+        if other == name:
+            continue
+        if other not in specs:
+            raise ValueError(f"benchmark '{other}' is not defined in {config.definitions}")
+        allowed &= set(benchmark_results(store, config.cache_dir, specs[other], other)[3].systems)
+    dropped = set(config.exclude_models)
+    pool = [
+        s for s in everyone.systems if s in allowed and f"{s.provider}/{s.model}" not in dropped
+    ]
+    if not pool:
+        raise ValueError(f"no model is left in the pool for '{name}'")
+    outside = [s for s in everyone.systems if s not in set(pool)]  # never targets, never history
+    own = everyone.subset(systems=pool)
 
     def history_without(left_out: Sequence[Any]) -> tuple[Any, str]:
         """The history for targets `left_out`, which are never part of it, and its description."""
+        left_out = [*left_out, *outside]
         if config.history_strict:
             rest = same_definition_history(store, spec.task, context, frame, exclude=left_out)
             if rest is None:
@@ -518,6 +586,26 @@ def _run_benchmark(
             pairs.append((own.subset(systems=[system]), history))
         targets = own.subset(systems=chosen)
         source = f"leave-one-out; {source}"
+    elif config.own_split is not None:
+        wanted = config.own_split
+        if own.n_systems <= wanted.targets:
+            raise ValueError(
+                f"'{name}' has {own.n_systems} models in the pool; a split with "
+                f"{wanted.targets} targets needs more"
+            )
+        # drawn from the models in a fixed order, so that benchmarks sharing a pool share splits
+        ordered = sorted(own.systems, key=lambda s: (s.provider, s.model))
+        pairs, source = [], ""
+        for index in range(wanted.splits):
+            rng = np.random.default_rng([wanted.seed, index])
+            picked = [
+                ordered[i]
+                for i in sorted(rng.choice(len(ordered), size=wanted.targets, replace=False))
+            ]
+            history, source = history_without(picked)
+            pairs.append((own.subset(systems=picked), history))
+        targets = own
+        source = f"{wanted.splits} splits with {wanted.targets} targets each; {source}"
     elif config.history_strict:
         if own.n_systems < 2:
             raise ValueError(
@@ -541,7 +629,8 @@ def _run_benchmark(
     history = pairs[0][1]
     truth = targets.truth()
     say(
-        f"{name}: {frame.N:,d} items, {targets.n_systems:,d} target systems "
+        f"{name}: {frame.N:,d} items, {targets.n_systems:,d} "
+        f"{'models in the pool' if config.own_split else 'target systems'} "
         f"({', '.join(s.model for s in targets.systems[:4])}), {history.n_systems:,d} history "
         f"systems ({source})"
     )
@@ -554,9 +643,10 @@ def _run_benchmark(
     budgets = resolve_budgets(config.budgets, frame.N)
     summaries: list[BudgetSummary] = []
     for entry in config.methods if budgets else []:
-        method_config, own_replications = split_method(entry)
+        method_config, own_replications, own_budgets = split_method(entry)
         method = build_method(method_config)
         replications = own_replications or config.replications
+        mine = budgets if own_budgets is None else resolve_budgets(own_budgets, frame.N)
         file = f"{name}-{scope_hash(spec.task, context)[:8]}-{method.name}.npz"
         signature = {  # everything that determines the numbers of this replay
             "benchmark": name,
@@ -566,9 +656,10 @@ def _run_benchmark(
             "method": method_config,
             "split": config.split.model_dump() if config.history_strict else None,
             "leave_one_out": config.leave_one_out,
+            "own_split": None if config.own_split is None else config.own_split.model_dump(),
             "targets": [[s.provider, s.model] for s in targets.systems],
             "items": frame.frame_hash,
-            "budgets": budgets,
+            "budgets": mine,
             "replications": replications,
             "seed": config.seed,
             "level": config.level,
@@ -583,13 +674,14 @@ def _run_benchmark(
                         replay(
                             method,
                             some_targets,
-                            budgets,
+                            mine,
                             history=their_history,
                             replications=replications,
-                            seed=config.seed,
+                            # every split draws its own items; leave-one-out keeps one seed
+                            seed=config.seed + (SPLIT_STRIDE * index if config.own_split else 0),
                             level=config.level,
                         )
-                        for some_targets, their_history in pairs
+                        for index, (some_targets, their_history) in enumerate(pairs)
                     ]
                 )
             except (ScoreTypeError, ItemWeightsError) as problem:
@@ -611,7 +703,7 @@ def _run_benchmark(
                     "targets": targets.n_systems,
                 }
             )
-        rows = summarise(outcome)
+        rows = summarise(outcome, every_interval=True)
         summaries.extend(rows)
         say(format_summary(rows))
     return TaskResult(
@@ -672,7 +764,7 @@ def _run_suite(
     budgets = resolve_budgets(config.budgets, smallest)
     summaries: dict[str, list[BudgetSummary]] = {task: [] for task in sizes}
     for entry in config.methods if budgets else []:
-        method_config, own_replications = split_method(entry)
+        method_config, own_replications, own_budgets = split_method(entry)
         method = build_method(method_config)
         replications = own_replications or config.replications
         names = {
@@ -738,7 +830,7 @@ def _run_suite(
                         "targets": targets.n_systems,
                     }
                 )
-            rows = summarise(outcome)
+            rows = summarise(outcome, every_interval=True)
             summaries[task].extend(rows)
             say(f"  [{task}]")
             say(format_summary(rows))
@@ -794,7 +886,7 @@ def _write_outputs(
 
 
 def write_summary_csv(results: Sequence[TaskResult], path: str | Path) -> None:
-    """One row per task, method and budget."""
+    """One row per task, method and budget; one per interval when a method has several."""
     fields = ["suite", "task", "context", "items", "history", "targets"] + [
         f.name for f in dataclasses.fields(BudgetSummary) if f.name != "targets"
     ]
