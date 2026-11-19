@@ -61,6 +61,9 @@ def main() -> int:
 
     try:
         rows = run_evaluations(config, InspectBackend(), progress=say)
+    except KeyboardInterrupt:
+        say("interrupted. Scores obtained so far are in the cache; run again to continue.")
+        return 130
     except CallsFailed as problem:
         say(f"stopped: {problem}")
         say("Scores obtained before the failure are in the cache; run again to continue.")

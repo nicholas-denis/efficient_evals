@@ -1,0 +1,41 @@
+# Full results for eight further models on GSM8K (1,319 questions) and MMLU-Pro (the 1,000
+# questions HELM ran): every item is run, so each model's true score on each benchmark is known
+# afterwards.
+#
+#     uv run --no-sync python scripts/run.py configs/run_full_eight_models.yaml --dry-run
+#     uv run --no-sync python scripts/run.py configs/run_full_eight_models.yaml
+#
+# 18,552 calls in all, less whatever is already cached. Interrupt and rerun at will: every score
+# is stored as it arrives, and a rerun calls only what is missing.
+# See configs/run_example.yaml for what each key means.
+
+cache_dir: data/cache
+log_dir: logs/inspect
+definitions: configs/benchmarks.yaml
+
+benchmarks: [gsm8k, mmlu_pro]
+
+models:
+  - bedrock/us.openai.gpt-6.1-terra
+  - deepinfra/inclusionAI/Ling-3.0-flash
+  - deepinfra/meta-models/Muse-Glimmer-30B
+  - deepinfra/thinkingmachines/Inkling
+  - gemini/gemini-3.8-flash
+  - gemini/gemini-4-argon
+  - openai/gpt-6-sol
+  - deepinfra/Qwen/Qwen3.8-Max   # last: one question left on which it reasons for over 10 minutes
+
+endpoint:
+  inspect_prefix: openai-api/las
+  api_key_env: LAS_API_KEY
+  base_url_env: LAS_BASE_URL
+  headers: {x-litellm-tags: benchmarking}
+  max_connections: 30     # calls in flight at once; some models take a minute or more per answer
+  request_timeout: 1800   # seconds per request; a few answers reason for over 10 minutes
+  max_retries: 3          # then the item is reported as failed and the run goes on
+
+# no `method`: every item of each benchmark is run
+
+seed: 0
+on_error: continue      # a model whose calls fail is reported loudly; the others still run
+output: reports/run_full_eight_models.csv

@@ -27,6 +27,9 @@ FittedPredictor.adaptive                     -> does it use the system's own sco
 | `IRTPredictor` | `irt` | item discriminations and difficulties (py-irt) | its ability, by maximum likelihood | tinyBenchmarks; the prediction inside p-IRT and gp-IRT |
 | `ScoreVectorRegression` | `score_vector_regression` | nothing ahead of time: each item is described by the history systems' scores on it | a ridge regression of its observed scores on those vectors | Zhang, Dorner, Hardt (NeurIPS 2025), their "AIPW" predictor |
 | `FactorModel` | `factor_model` | a vector per item and per history system, P = sigmoid(u·v), fitted by AdamW | its vector, from a Gaussian prior (the history systems' vectors) and its answers | Wu, Nair, Candes (arXiv 2601.20251) |
+| `DifficultyCurve` | `difficulty_curve` | each item's easiness (log-odds of its mean score) | a level and a slope | section 9.1 |
+| `LogisticScoreVectorRegression` | `logistic_score_vector_regression` | each item described by the history systems' scores on it | a penalised logistic regression (l2, l1 or elastic net), strength by cross-validation | section 9.2 |
+| `SelectedSources` | `selected_sources` | the same, over every benchmark of a suite | the history systems that predict it, selected on its results on other benchmarks | section 9.3 |
 
 p-IRT and gp-IRT are estimators, not predictors: each is a rule for turning the IRT predictor's
 output into a benchmark score. `imputed_score(predictions, positions, scores)` reproduces the
@@ -46,18 +49,45 @@ Notes on the two new ones:
 
 ## 3. First measurements, on simulated data only
 
-120 history systems, 40 new systems, 240 items, two ability dimensions; one random set of
-observed items per size. "Item-level error" is the mean squared distance between a prediction
-and the true chance of a right answer. Not real data, and not a study.
+**One benchmark.** 120 history systems, 40 new systems, 240 items, two ability dimensions; one
+random set of observed items per size. "Item-level error" is the mean squared distance between
+a prediction and the true chance of a right answer. Not real data, and not a study.
 
 | Predictor | Item-level error, n = 30 | n = 60 | n = 120 |
 |---|---|---|---|
 | Item mean | 0.037 | 0.037 | 0.037 |
+| Difficulty curve | 0.013 | 0.009 | 0.007 |
 | IRT with the true item parameters | 0.018 | 0.008 | 0.004 |
-| Score-vector ridge, alpha 10 | 0.036 | 0.052 | 0.060 |
-| Score-vector ridge, alpha 100 | 0.017 | 0.015 | 0.013 |
 | Factor model, rank 3 | 0.010 | 0.009 | 0.008 |
 | Factor model, rank 8 | 0.018 | 0.015 | 0.012 |
+| Score-vector ridge, alpha 10 | 0.036 | 0.052 | 0.060 |
+| Score-vector ridge, alpha 100 | 0.017 | 0.015 | 0.013 |
+| Logistic score-vector, l2, strength by cross-validation | 0.027 | 0.021 | 0.013 |
+| Logistic score-vector, l1, strength by cross-validation | 0.046 | 0.032 | 0.024 |
+
+**A new benchmark, with nothing run on it.** The same kind of data cut into three benchmarks;
+12 systems known on two of them (270 items) and predicted on the third (90 items).
+
+| Predictor | Item-level error | Error of the predicted benchmark score |
+|---|---|---|
+| Item mean | 0.057 | 0.212 |
+| Selected sources | 0.024 | 0.047 |
+
+The lasso kept between 0 and 11 of the 100 history systems per system. For three planted
+"twins" (a history system with one answer in ten flipped) it kept exactly the twin's source,
+in every resample.
+
+What these say, with the caution that the simulation is a two-dimensional IRT model and so
+flatters anything close to it:
+
+- **The difficulty curve is hard to beat.** Two numbers per system get within reach of the
+  factor model and of IRT with the true parameters. It is the baseline for everything else.
+- **Selecting history systems from one benchmark's sample does not work at these sizes.** With
+  30 to 120 observed items the lasso is the weakest adaptive predictor, worse than the item
+  mean at n = 30. The ridge version is better but still behind the low-dimensional models.
+- **Selecting across benchmarks does work.** With 270 known items elsewhere, the selection
+  predicts a benchmark it has never seen at an item-level error of 0.024, and its score to
+  within 0.05, before a single item is run.
 
 Two things to carry forward:
 
@@ -122,16 +152,15 @@ Fitting the predictor on the sample and then using it on the same sample is the 
 
 ## 6. What to measure first (planned, not run)
 
-Before building estimators: how predictable are single answers on the real benchmarks? For
-each benchmark, predictor and number of observed items, on held-out systems:
+Before building estimators: compare the predictors on real results, including the models run
+here. For each predictor and number of observed items, on held-out systems: the item-level
+error and the error of the benchmark score implied by the predictions; for `SelectedSources`,
+also the systems it selects and how stable that selection is.
 
-- the item-level error, and the share of the variance of the scores that the predictions
-  explain on unseen items (this bounds what a difference estimator can gain);
-- the error of the benchmark score implied by the predictions;
-- the same under the top-score split and for the models run here, where the system is unlike
-  the history.
-
-This is experiment 6 in `docs/planned_experiments.md`.
+This is experiment 6 in `docs/planned_experiments.md`. An earlier plan also asked how
+predictable single answers are on these benchmarks (the share of score variance a predictor
+explains). That was dropped on 2026-11-18: it is a question about the data, and the data are
+only what we test the repository with.
 
 ## 7. Then, the estimators (not started)
 
@@ -188,7 +217,22 @@ Points agreed or suggested:
   within-benchmark ridge model, IRT and the factor model; report item-level error and how
   stable the selected set is.
 
-## 9. Implementation notes for the next three predictors (to build; agreed 2026-11-18)
+## 9. The three further predictors (built 2026-11-18; these were the implementation notes)
+
+All three are built and tested (`tests/test_predict.py`, `tests/test_selected_sources.py`).
+Where the result differs from the notes below:
+
+- The logistic solver is our own (`predict/logistic.py`: proximal gradient with momentum,
+  batched over systems). scikit-learn is used only in the tests, as the reference.
+- `SelectedSources` takes `fit_on: other_benchmarks | both`. Fitting on the benchmark's own
+  sample alone is `LogisticScoreVectorRegression` with `penalty: l1`.
+- Screening is optional (`screen`) and off by default; the candidates are a draw of
+  `sources` history systems (200 by default), shared by all systems so that they can be
+  fitted together.
+- The interface addition is `predict(positions, scores, known=None)`, as proposed.
+- Not done: a disk cache for the selection, and the validation experiment on the leaderboard
+  suite (experiment 6 in `docs/planned_experiments.md`).
+
 
 Pick up here. The interface, the registry (`build_predictor`) and four predictors exist in
 `src/efficient_evals/predict/`; follow `regression.py` and `factor.py` for style, and section 17

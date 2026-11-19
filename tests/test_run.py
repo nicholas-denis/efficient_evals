@@ -660,3 +660,34 @@ def test_a_leave_one_out_study(home: Path) -> None:
         study(leave_one_out=False)
     with pytest.raises(ValueError, match="history_strict: false"):
         study(history_strict=True)
+
+
+def test_an_interrupted_run_keeps_its_scores_and_starts_nothing_else(home: Path) -> None:
+    class Interrupted(FakeBackend):
+        stop_after: int | None = 70
+
+        def run(
+            self, spec: BenchmarkSpec, model: ModelSpec, item_ids: Sequence[str], config: RunConfig
+        ) -> RunOutcome:
+            whole = super().run(spec, model, item_ids, config)
+            if self.stop_after is None:
+                return whole
+            done = dict(list(whole.scores.items())[: self.stop_after])  # Ctrl+C arrives here
+            return RunOutcome(done, {}, log=whole.log, source=whole.source, interrupted=True)
+
+    backend = Interrupted()
+    lines: list[str] = []
+    with pytest.raises(KeyboardInterrupt, match="70 of 200 scores were obtained and are stored"):
+        run_evaluations(config(home, on_error="continue"), backend, progress=lines.append)
+    assert backend.calls == [("quiz", "acme/alpha", 200)]  # the second model was not started
+    assert any("interrupted" in line for line in lines) and "CALLS FAILED" not in lines
+    with (home / "out.csv").open(encoding="utf-8", newline="") as handle:
+        (written,) = list(csv.DictReader(handle))
+    assert written["status"].startswith("interrupted:") and written["called"] == "70"
+
+    # run again: only what is missing is called
+    backend.stop_after = None
+    backend.calls.clear()
+    rows = run_evaluations(config(home, on_error="continue"), backend)
+    assert backend.calls == [("quiz", "acme/alpha", 130), ("quiz", "acme/beta", 200)]
+    assert [(r.cached, r.called, r.status) for r in rows] == [(70, 130, "ok"), (0, 200, "ok")]

@@ -26,6 +26,8 @@ endpoint:
   base_url_env: LAS_BASE_URL          # the NAME of the variable holding the endpoint address
   headers: {x-litellm-tags: benchmarking}   # sent with every request
   max_connections: 8                  # requests in flight at a time
+  request_timeout: 1800               # seconds one request may take before it is tried again
+  max_retries: 3                      # after that the item is reported as failed
 
 # Which items to run and how to estimate the benchmark score from them. Leave `method` out to
 # run every item (that is also how a model's full results, and so future history, are obtained).

@@ -49,12 +49,15 @@ class RunOutcome:
     failed  item id -> what went wrong, for the others
     log     where the run's log was written (an Inspect log file)
     source  what produced the scores, for the record (package versions, say)
+    interrupted  the run was stopped from outside (Ctrl+C) before it finished; `scores`
+                 holds what had finished by then
     """
 
     scores: Mapping[str, float]
     failed: Mapping[str, str] = field(default_factory=dict)
     log: str | None = None
     source: str | None = None
+    interrupted: bool = False
 
 
 class Backend(Protocol):
@@ -166,6 +169,9 @@ def run_evaluations(
 
     If calls fail, the reason is reported loudly. With `on_error: stop` the rows so far are
     written and `CallsFailed` is raised; with `continue` the row records the failure.
+
+    If a run is interrupted (Ctrl+C), the scores it had obtained are stored, the rows so far
+    are written, and `KeyboardInterrupt` is raised: no further model is started.
     """
     say = progress or (lambda _line: None)
     specs = dict(definitions) if definitions is not None else load_definitions(config.definitions)
@@ -293,6 +299,15 @@ def run_evaluations(
                             )
                         called = len(scored)
                         lost = len(missing) - called
+                        if outcome.interrupted:  # stop here: do not start the next model
+                            note = (
+                                f"{label} on '{name}': interrupted; {called} of "
+                                f"{len(missing)} scores were obtained and are stored"
+                            )
+                            say(f"  {note}")
+                            rows.append(row(n=cached + called, state=f"interrupted: {note}"))
+                            _write(config, rows)
+                            raise KeyboardInterrupt(note)
                         if lost:
                             reasons = [outcome.failed[i] for i in missing if i in outcome.failed]
                             first = reasons[0] if reasons else "the backend returned no score"

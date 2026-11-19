@@ -1,7 +1,8 @@
 # tinyBenchmarks on the cached data: results
 
-Written 2026-11-18. It covers the per-task study, and, in its last section, the study of the three
-modes on the six leaderboard tasks.
+Written 2026-11-18. It covers the per-task study, the study of the three modes on the six
+leaderboard tasks, and, in its last section, the per-task study repeated with the top-score
+split.
 
 ## What was run
 
@@ -140,7 +141,8 @@ remedy there (see `docs/srs_results.md`).
 ## Limits
 
 - A random split of systems: targets resemble history, which flatters every method that learns
-  from history. The chronological split has not been run.
+  from history. The last section repeats the study with the top-score split. The chronological
+  split has not been run.
 - One seed. 20 replications for the clustering methods.
 - One IRT model per task in this study; the joint modes are in the next section.
 - Small tasks only. MMLU, HellaSwag, MMLU-Pro and BBH are not in this study.
@@ -263,3 +265,202 @@ Three ways of using the IRT model, as the authors do:
 
 The limits of the per-task study apply here too: a random split, one seed, 20 replications for
 the clustering methods. The joint mode needs a new system to be run on all six tasks.
+
+## The top-score split: targets better than anything in the history
+
+Written 2026-11-18. The per-task study above, repeated with one change: the split of systems.
+On each task the 30% of systems that score highest are the targets and the methods learn
+from the other 70%. Every target is therefore above every history system, which is how a new
+frontier model looks to a method that learned from older ones. The random split flatters
+methods that learn from history; this split is the opposite extreme.
+
+Config: `configs/replay_tinybenchmarks_small_tasks_top_score.yaml`. Data:
+`reports/tinybenchmarks_small_tasks_top_score.csv`; replications under
+`data/replays/tinybenchmarks_small_tasks_top_score/`. Same tasks, budgets, methods, IRT recipe
+and replication counts as above; 400 targets per task (the first 400 of the top 30% in the
+cache's order of systems); a new IRT fit per task, since the history differs.
+
+The targets differ between the two studies, so MAE and interval width should be compared
+within a study (against the random sample's row), not across the two. Efficiency, coverage and
+bias can be compared across.
+
+### The four measures, by method and budget
+
+**MAE** (median over the 7 tasks, [lowest task, highest task])
+
+| Selector, then estimator | n = 25 | n = 50 | n = 100 | n = 200 | n = 500 |
+|---|---|---|---|---|---|
+| Random sample, mean | 0.073 [0.062, 0.078] | 0.051 [0.040, 0.055] | 0.035 [0.028, 0.037] | 0.023 [0.019, 0.024] | 0.012 [0.009, 0.013] |
+| BestRand (5 probes), mean | 0.063 [0.052, 0.072] | 0.045 [0.035, 0.050] | 0.031 [0.024, 0.035] | 0.020 [0.015, 0.023] | 0.010 [0.007, 0.012] |
+| Score-vector anchors, weighted mean | 0.074 [0.018, 0.181] | 0.059 [0.017, 0.171] | 0.049 [0.013, 0.154] | 0.042 [0.011, 0.129] | 0.035 [0.006, 0.070] |
+| IRT anchors, plain mean | 0.060 [0.043, 0.092] | 0.048 [0.036, 0.074] | 0.039 [0.031, 0.074] | 0.029 [0.024, 0.065] | 0.019 [0.013, 0.045] |
+| IRT anchors, weighted mean | 0.056 [0.037, 0.067] | 0.039 [0.029, 0.049] | 0.029 [0.021, 0.035] | 0.021 [0.014, 0.025] | 0.009 [0.008, 0.015] |
+| IRT anchors, p-IRT | 0.049 [0.037, 0.062] | 0.038 [0.026, 0.044] | 0.030 [0.021, 0.033] | 0.021 [0.016, 0.028] | 0.013 [0.011, 0.018] |
+| IRT anchors, gp-IRT | 0.046 [0.037, 0.062] | 0.035 [0.026, 0.044] | 0.024 [0.019, 0.031] | 0.018 [0.013, 0.022] | 0.009 [0.008, 0.013] |
+| Random sample, p-IRT | 0.055 [0.038, 0.079] | 0.038 [0.029, 0.050] | 0.029 [0.023, 0.033] | 0.021 [0.016, 0.028] | 0.011 [0.009, 0.020] |
+
+**Efficiency** (median over the 7 tasks, [lowest task, highest task])
+
+| Selector, then estimator | n = 25 | n = 50 | n = 100 | n = 200 | n = 500 |
+|---|---|---|---|---|---|
+| Random sample, mean | 1.01 [0.93, 1.02] | 0.99 [0.97, 1.08] | 1.01 [0.97, 1.04] | 1.00 [0.99, 1.07] | 1.02 [0.98, 1.05] |
+| BestRand (5 probes), mean | 1.18 [1.09, 1.61] | 1.20 [1.09, 1.69] | 1.19 [1.07, 1.70] | 1.24 [1.12, 1.90] | 1.26 [1.12, 2.01] |
+| Score-vector anchors, weighted mean | 0.92 [0.19, 9.31] | 0.69 [0.10, 5.36] | 0.49 [0.06, 4.58] | 0.28 [0.04, 2.89] | 0.13 [0.04, 2.32] |
+| IRT anchors, plain mean | 1.56 [0.58, 2.30] | 1.21 [0.47, 1.61] | 0.83 [0.25, 1.30] | 0.64 [0.16, 1.04] | 0.37 [0.08, 1.03] |
+| IRT anchors, weighted mean | 1.90 [1.24, 3.08] | 1.57 [1.18, 2.30] | 1.56 [1.10, 2.01] | 1.31 [0.94, 2.11] | 1.18 [0.75, 1.69] |
+| IRT anchors, p-IRT | 1.95 [1.41, 3.93] | 1.43 [1.14, 3.64] | 1.43 [0.86, 2.66] | 1.21 [0.54, 1.96] | 0.91 [0.30, 1.43] |
+| IRT anchors, gp-IRT | 2.14 [1.44, 4.25] | 1.58 [1.36, 3.73] | 1.53 [1.29, 3.28] | 1.40 [1.27, 3.21] | 1.30 [1.03, 1.85] |
+| Random sample, p-IRT | 1.34 [0.90, 4.11] | 1.43 [1.07, 3.48] | 1.29 [0.91, 2.38] | 1.29 [0.55, 2.32] | 1.31 [0.31, 2.01] |
+
+**Coverage of the 95% interval** (median over the 7 tasks, [lowest task, highest task])
+
+| Selector, then estimator | n = 25 | n = 50 | n = 100 | n = 200 | n = 500 |
+|---|---|---|---|---|---|
+| Random sample, mean | 94.0% [91.6%, 94.9%] | 94.5% [93.7%, 94.8%] | 94.8% [94.5%, 95.4%] | 94.9% [94.4%, 95.8%] | 95.1% [94.9%, 95.4%] |
+| BestRand (5 probes), mean | 96.1% [93.9%, 98.0%] | 96.4% [95.3%, 98.2%] | 96.7% [95.7%, 98.3%] | 96.9% [96.1%, 99.1%] | 97.2% [96.2%, 99.2%] |
+| Score-vector anchors, weighted mean | 99.7% [76.9%, 100.0%] | 99.9% [72.3%, 100.0%] | 99.6% [72.0%, 100.0%] | 99.4% [67.5%, 100.0%] | 98.7% [66.0%, 100.0%] |
+| IRT anchors, plain mean | 98.5% [94.7%, 99.0%] | 96.1% [89.1%, 98.4%] | 92.9% [66.2%, 97.5%] | 90.1% [40.2%, 95.6%] | 74.6% [9.8%, 95.2%] |
+| IRT anchors, weighted mean | 98.8% [96.8%, 99.6%] | 99.1% [97.1%, 99.9%] | 99.4% [97.4%, 99.5%] | 98.8% [97.2%, 99.8%] | 98.0% [95.2%, 99.3%] |
+| IRT anchors, p-IRT | 99.7% [98.4%, 100.0%] | 99.2% [98.6%, 100.0%] | 99.0% [98.5%, 99.6%] | 99.1% [92.6%, 99.2%] | 97.4% [73.5%, 99.5%] |
+| IRT anchors, gp-IRT | 99.8% [98.4%, 100.0%] | 99.8% [98.7%, 100.0%] | 99.7% [98.7%, 99.9%] | 99.5% [98.7%, 99.7%] | 98.5% [97.8%, 99.7%] |
+| Random sample, p-IRT | 97.2% [93.0%, 100.0%] | 97.2% [95.7%, 99.8%] | 96.8% [95.8%, 99.5%] | 98.0% [88.3%, 99.5%] | 97.1% [65.2%, 99.0%] |
+
+**Interval width** (median over the 7 tasks, [lowest task, highest task])
+
+| Selector, then estimator | n = 25 | n = 50 | n = 100 | n = 200 | n = 500 |
+|---|---|---|---|---|---|
+| Random sample, mean | 0.377 [0.290, 0.404] | 0.257 [0.206, 0.273] | 0.176 [0.142, 0.184] | 0.118 [0.095, 0.121] | 0.059 [0.046, 0.064] |
+| BestRand (5 probes), mean | 0.377 [0.289, 0.405] | 0.257 [0.207, 0.274] | 0.176 [0.142, 0.184] | 0.118 [0.096, 0.121] | 0.059 [0.046, 0.064] |
+| Score-vector anchors, weighted mean | 0.499 [0.390, 0.652] | 0.465 [0.313, 0.557] | 0.416 [0.255, 0.488] | 0.348 [0.193, 0.506] | 0.151 [0.103, 0.494] |
+| IRT anchors, plain mean | 0.379 [0.328, 0.409] | 0.258 [0.224, 0.275] | 0.177 [0.149, 0.185] | 0.118 [0.098, 0.123] | 0.061 [0.044, 0.064] |
+| IRT anchors, weighted mean | 0.398 [0.314, 0.433] | 0.281 [0.240, 0.307] | 0.196 [0.164, 0.217] | 0.136 [0.113, 0.149] | 0.070 [0.054, 0.077] |
+| IRT anchors, p-IRT | 0.398 [0.332, 0.433] | 0.281 [0.241, 0.307] | 0.196 [0.164, 0.217] | 0.136 [0.113, 0.149] | 0.070 [0.054, 0.077] |
+| IRT anchors, gp-IRT | 0.398 [0.332, 0.433] | 0.281 [0.241, 0.307] | 0.196 [0.164, 0.217] | 0.136 [0.113, 0.149] | 0.070 [0.054, 0.077] |
+| Random sample, p-IRT | 0.380 [0.286, 0.405] | 0.256 [0.202, 0.273] | 0.175 [0.139, 0.184] | 0.119 [0.095, 0.121] | 0.059 [0.046, 0.064] |
+
+**Bias** (median over the 7 tasks, [lowest task, highest task])
+
+| Selector, then estimator | n = 25 | n = 50 | n = 100 | n = 200 | n = 500 |
+|---|---|---|---|---|---|
+| Random sample, mean | -0.000 [-0.004, +0.006] | +0.000 [-0.002, +0.003] | +0.000 [-0.002, +0.002] | -0.000 [-0.001, +0.001] | -0.000 [-0.001, +0.000] |
+| BestRand (5 probes), mean | -0.000 [-0.003, +0.003] | +0.000 [-0.001, +0.001] | -0.000 [-0.001, +0.001] | -0.000 [-0.000, +0.001] | -0.000 [-0.000, +0.000] |
+| Score-vector anchors, weighted mean | -0.065 [-0.164, +0.002] | -0.049 [-0.151, +0.001] | -0.040 [-0.136, -0.001] | -0.038 [-0.109, +0.000] | -0.020 [-0.069, -0.000] |
+| IRT anchors, plain mean | +0.016 [-0.038, +0.081] | +0.019 [-0.060, +0.069] | +0.027 [-0.057, +0.073] | +0.025 [-0.054, +0.065] | +0.018 [-0.043, +0.045] |
+| IRT anchors, weighted mean | -0.002 [-0.015, +0.015] | -0.014 [-0.016, +0.018] | -0.003 [-0.009, +0.013] | +0.001 [-0.007, +0.006] | +0.000 [-0.006, +0.006] |
+| IRT anchors, p-IRT | -0.007 [-0.040, +0.016] | -0.018 [-0.040, +0.006] | -0.010 [-0.032, +0.000] | -0.012 [-0.028, -0.002] | -0.011 [-0.018, +0.004] |
+| IRT anchors, gp-IRT | -0.006 [-0.036, +0.013] | -0.017 [-0.033, +0.007] | -0.010 [-0.023, -0.002] | -0.005 [-0.015, -0.003] | -0.004 [-0.006, +0.005] |
+| Random sample, p-IRT | -0.008 [-0.046, +0.009] | -0.006 [-0.037, +0.005] | -0.009 [-0.031, +0.009] | -0.008 [-0.028, +0.003] | -0.004 [-0.020, +0.004] |
+
+A negative bias means the method scores the targets lower than they are.
+
+### Against the random split
+
+**The two splits side by side at n = 100** (median over the 7 tasks; random split, then top-score split)
+
+| Selector, then estimator | MAE | Efficiency | Coverage | Width | Bias |
+|---|---|---|---|---|---|
+| Random sample, mean | 0.032, 0.035 | 1.01, 1.01 | 94.7%, 94.8% | 0.160, 0.176 | +0.000, +0.000 |
+| BestRand (5 probes), mean | 0.028, 0.031 | 1.27, 1.19 | 97.0%, 96.7% | 0.160, 0.176 | -0.000, -0.000 |
+| Score-vector anchors, weighted mean | 0.028, 0.049 | 0.88, 0.49 | 99.7%, 99.6% | 0.298, 0.416 | -0.009, -0.040 |
+| IRT anchors, plain mean | 0.033, 0.039 | 0.93, 0.83 | 95.2%, 92.9% | 0.174, 0.177 | -0.007, +0.027 |
+| IRT anchors, weighted mean | 0.025, 0.029 | 1.43, 1.56 | 98.8%, 99.4% | 0.189, 0.196 | +0.001, -0.003 |
+| IRT anchors, p-IRT | 0.018, 0.030 | 2.72, 1.43 | 99.9%, 99.0% | 0.189, 0.196 | +0.002, -0.010 |
+| IRT anchors, gp-IRT | 0.018, 0.024 | 2.64, 1.53 | 99.8%, 99.7% | 0.189, 0.196 | +0.001, -0.010 |
+| Random sample, p-IRT | 0.019, 0.029 | 2.68, 1.29 | 99.7%, 96.8% | 0.158, 0.175 | +0.001, -0.009 |
+
+**The two splits side by side at n = 500** (median over the 7 tasks; random split, then top-score split)
+
+| Selector, then estimator | MAE | Efficiency | Coverage | Width | Bias |
+|---|---|---|---|---|---|
+| Random sample, mean | 0.011, 0.012 | 1.01, 1.02 | 95.0%, 95.1% | 0.054, 0.059 | -0.000, -0.000 |
+| BestRand (5 probes), mean | 0.009, 0.010 | 1.36, 1.26 | 97.8%, 97.2% | 0.054, 0.059 | +0.000, -0.000 |
+| Score-vector anchors, weighted mean | 0.013, 0.035 | 0.51, 0.13 | 99.3%, 98.7% | 0.139, 0.151 | -0.005, -0.020 |
+| IRT anchors, plain mean | 0.019, 0.019 | 0.37, 0.37 | 78.1%, 74.6% | 0.055, 0.061 | -0.008, +0.018 |
+| IRT anchors, weighted mean | 0.009, 0.009 | 1.23, 1.18 | 98.6%, 98.0% | 0.063, 0.070 | +0.001, +0.000 |
+| IRT anchors, p-IRT | 0.007, 0.013 | 1.96, 0.91 | 99.7%, 97.4% | 0.063, 0.070 | -0.000, -0.011 |
+| IRT anchors, gp-IRT | 0.008, 0.009 | 1.51, 1.30 | 99.4%, 98.5% | 0.063, 0.070 | +0.000, -0.004 |
+| Random sample, p-IRT | 0.008, 0.011 | 1.98, 1.31 | 99.0%, 97.1% | 0.054, 0.059 | -0.000, -0.004 |
+
+**Efficiency by task at n = 100, top-score split**
+
+| Selector, then estimator | arc_challenge | winogrande | gsm8k | truthfulqa | gpqa | math_level5 | musr |
+|---|---|---|---|---|---|---|---|
+| Random sample, mean | 0.97 | 1.03 | 1.01 | 1.04 | 1.01 | 1.00 | 0.99 |
+| BestRand (5 probes), mean | 1.45 | 1.17 | 1.20 | 1.70 | 1.07 | 1.13 | 1.19 |
+| Score-vector anchors, weighted mean | 0.60 | 4.58 | 0.15 | 0.49 | 0.19 | 0.06 | 0.78 |
+| IRT anchors, plain mean | 1.09 | 0.30 | 1.30 | 0.83 | 0.87 | 0.25 | 0.82 |
+| IRT anchors, weighted mean | 2.01 | 1.83 | 1.16 | 1.93 | 1.10 | 1.30 | 1.56 |
+| IRT anchors, p-IRT | 2.66 | 0.86 | 1.29 | 1.01 | 1.43 | 1.45 | 1.77 |
+| IRT anchors, gp-IRT | 3.28 | 1.51 | 1.29 | 1.69 | 1.40 | 1.53 | 2.42 |
+| Random sample, p-IRT | 2.38 | 0.91 | 1.40 | 1.13 | 1.19 | 1.29 | 2.07 |
+
+**Bias by task at n = 100, top-score split (and random split)**
+
+| Selector, then estimator | arc_challenge | winogrande | gsm8k | truthfulqa | gpqa | math_level5 | musr |
+|---|---|---|---|---|---|---|---|
+| Random sample, mean | -0.002 (-0.001) | +0.000 (-0.000) | +0.000 (+0.000) | -0.000 (-0.000) | +0.002 (+0.001) | +0.001 (+0.000) | +0.001 (+0.001) |
+| BestRand (5 probes), mean | -0.000 (+0.001) | -0.001 (+0.000) | -0.001 (-0.001) | +0.001 (+0.001) | -0.000 (-0.001) | +0.000 (-0.000) | +0.001 (-0.000) |
+| Score-vector anchors, weighted mean | -0.040 (-0.002) | -0.001 (+0.026) | -0.106 (-0.009) | -0.030 (+0.000) | -0.094 (-0.054) | -0.136 (-0.026) | -0.040 (-0.018) |
+| IRT anchors, plain mean | +0.027 (-0.019) | -0.057 (-0.065) | -0.006 (-0.017) | +0.031 (-0.007) | +0.025 (+0.014) | +0.073 (+0.037) | +0.032 (+0.027) |
+| IRT anchors, weighted mean | +0.013 (+0.002) | +0.002 (+0.012) | -0.008 (+0.001) | -0.003 (+0.003) | -0.009 (-0.010) | +0.003 (+0.000) | -0.004 (-0.001) |
+| IRT anchors, p-IRT | -0.009 (+0.002) | -0.032 (+0.001) | -0.010 (+0.000) | -0.026 (+0.003) | +0.000 (+0.007) | -0.007 (-0.000) | -0.025 (+0.002) |
+| IRT anchors, gp-IRT | -0.003 (+0.002) | -0.023 (+0.004) | -0.010 (+0.000) | -0.017 (+0.003) | -0.002 (+0.001) | -0.004 (-0.000) | -0.014 (+0.001) |
+| Random sample, p-IRT | -0.009 (+0.001) | -0.031 (-0.002) | +0.009 (-0.001) | -0.023 (+0.001) | +0.001 (+0.006) | -0.002 (-0.001) | -0.021 (+0.001) |
+
+### What it shows
+
+**Methods that do not learn the estimate from history are untouched.** A random sample with
+its mean has no bias and its t interval covers 94.0% to 95.1% in the median, as in the random
+split. Its worst task at n = 25 covers 91.6% here against 64.5% there: the systems that broke
+the t interval were those scoring near zero, and none of them is among the top 30%. BestRand
+keeps most of its gain (efficiency 1.19 at n = 100 against 1.27, above 1 on every task at
+every budget), stays unbiased, and its interval stays a little conservative (96% to 97%).
+
+**The IRT estimators lose about half of their gain, and p-IRT loses all of it at large
+budgets.** At n = 100 the efficiency of p-IRT on IRT anchors falls from 2.72 to 1.43, gp-IRT
+from 2.64 to 1.53, and p-IRT on a random sample from 2.68 to 1.29. The cause is a bias that
+the random split did not have: the model scores these systems about 1 point too low in the
+median, and 2 to 3 points too low on Winogrande, TruthfulQA and MuSR. It has only seen weaker
+systems, and it predicts the unseen items as they would have answered them. The bias does
+not shrink as items are added (-0.011 at n = 500 for p-IRT) while the random sample's error
+does, so p-IRT falls below a plain random sample at n = 500 (0.91 in the median, 0.30 on
+TruthfulQA and 0.37 on Winogrande).
+
+**gp-IRT is the one that holds.** It is above 1 on every task at every budget (lowest 1.03),
+because its mix moves from the model's prediction towards the weighted mean of the observed
+scores as the sample grows. Its bias falls from -0.010 at n = 100 to -0.004 at n = 500.
+
+**The weighted mean on IRT anchors is as good here as in the random split** (1.56 at n = 100
+against 1.43; bias -0.003). It uses the model only to choose the items and their weights; the
+estimate itself is made of the system's own answers. At n = 100 it equals gp-IRT in the
+median, though not on every task.
+
+**Anchors chosen from score vectors fail.** Efficiency 0.49 at n = 100 and 0.13 at n = 500,
+with a bias of -0.040 in the median and -0.136 on MATH level 5. Groups of items that history
+systems answer alike are not groups that top systems answer alike. Winogrande is the
+exception (4.58).
+
+**IRT anchors with a plain mean are biased, as before, and now in the other direction**
+(+0.027 at n = 100 against -0.007): the anchors are not a sample of the benchmark, and which
+way they lean depends on who is answering.
+
+**Forced intervals fail exactly where the bias is.** They still cover 98% or more where the
+estimate is nearly unbiased and are still wider than the random sample's. Where the bias
+dominates they fall well below the level: at n = 500, p-IRT on anchors covers 73.5% on
+TruthfulQA, p-IRT on a random sample 65.2% on Winogrande, and the plain mean on anchors 9.8%
+on Winogrande.
+
+**In one sentence.** For a system unlike the history, what survives is what rests on the
+system's own answers (a random sample, BestRand, the weighted mean, gp-IRT at larger budgets),
+and what suffers is whatever lets the history's model speak for the unseen items.
+
+### Limits
+
+- One deterministic split, and the extreme case: a new model is rarely above every earlier one
+  on every task.
+- 20 replications for the anchor and IRT methods, as above.
+- The IRT fit drew its 300 systems evenly from the history. Whether drawing them near the top
+  (`focus`) reduces the bias is experiment 2 of `docs/planned_experiments.md`; this section is
+  its baseline.
+- The models run here are not in this study: they have no results on these seven tasks. They
+  enter the same question through the leave-one-out study (experiment 1).

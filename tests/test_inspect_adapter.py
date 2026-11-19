@@ -187,6 +187,35 @@ def test_generation_settings_and_headers_reach_inspect(tmp_path: Path) -> None:
     (plain,) = run_evaluations(config(tmp_path), InspectBackend(), definitions=definitions())
     untouched = read_eval_log(plain.log).plan.config
     assert untouched.temperature is None and untouched.max_tokens is None
+    assert untouched.max_retries is None and untouched.attempt_timeout is None
+
+
+def test_time_and_retry_limits_reach_inspect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = {"request_timeout": 1800, "max_retries": 3}
+    (row,) = run_evaluations(
+        config(tmp_path, endpoint=endpoint), InspectBackend(), definitions=definitions()
+    )
+    used = read_eval_log(row.log).plan.config
+    assert (used.attempt_timeout, used.max_retries) == (1800, 3)
+    # an OpenAI-style client cuts requests off itself, so it is given the limit as well
+    seen: dict[str, object] = {}
+
+    def fake_eval(task: object, **options: object) -> list[object]:
+        seen.update(options)
+        return []
+
+    monkeypatch.setattr(adapter, "inspect_eval", fake_eval)
+    gateway = {**endpoint, "inspect_prefix": "openai-api/las"}
+    with pytest.raises(KeyboardInterrupt):
+        run_evaluations(
+            config(tmp_path / "gateway", endpoint=gateway),
+            InspectBackend(),
+            definitions=definitions(),
+        )
+    assert str(seen["model"]).startswith("openai-api/las/")
+    assert seen["model_args"] == {"client_timeout": 1800} and seen["attempt_timeout"] == 1800
 
 
 def test_a_scorer_with_several_values_needs_one_to_be_named(tmp_path: Path) -> None:
@@ -204,3 +233,39 @@ def test_a_scorer_with_several_values_needs_one_to_be_named(tmp_path: Path) -> N
     )
     assert row.estimate == pytest.approx(sum(tasks.right(j) for j in range(6)) / 6)
     assert json.loads(row.context)["scorer"] == "two_values/strict"
+
+
+def test_an_interrupted_run_keeps_what_had_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Inspect returns nothing when it is interrupted, and leaves a log with the finished samples
+    real = adapter.inspect_eval
+    sizes: list[int] = []
+
+    def interrupted(task, **kwargs):  # type: ignore[no-untyped-def]
+        sizes.append(len(task.dataset))
+        real(
+            adapter.task_with(task, dataset=adapter.MemoryDataset(list(task.dataset)[:5])), **kwargs
+        )
+        return []
+
+    monkeypatch.setattr(adapter, "inspect_eval", interrupted)
+    lines: list[str] = []
+    with pytest.raises(KeyboardInterrupt, match="5 of 12 scores were obtained and are stored"):
+        run_evaluations(
+            config(tmp_path), InspectBackend(), definitions=definitions(), progress=lines.append
+        )
+    assert "CALLS FAILED" not in lines
+
+    monkeypatch.setattr(adapter, "inspect_eval", real)  # run again, left alone this time
+    (row,) = run_evaluations(config(tmp_path), InspectBackend(), definitions=definitions())
+    assert sizes == [12] and (row.cached, row.called, row.status) == (5, 7, "ok")
+    assert row.estimate == pytest.approx(SCORE)
+
+    # an older log of the same model is not mistaken for the interrupted run
+    before = adapter.log_names(str(tmp_path / "logs"))
+    assert len(before) == 2
+    assert adapter.interrupted_log(str(tmp_path / "logs"), "mockllm/model", before) is None
+    assert adapter.interrupted_log(str(tmp_path / "logs"), "mockllm/model", set()) is not None
+    assert adapter.interrupted_log(str(tmp_path / "logs"), "mockllm/other", set()) is None
+    assert adapter.log_names(str(tmp_path / "no-such-folder")) == set()

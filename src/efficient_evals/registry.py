@@ -19,7 +19,15 @@ from efficient_evals.estimate.mean import Mean
 from efficient_evals.estimate.srs import SRSMean
 from efficient_evals.estimate.weighted import WeightedMean
 from efficient_evals.method import Method
-from efficient_evals.predict import FactorModel, IRTPredictor, ItemMean, ScoreVectorRegression
+from efficient_evals.predict import (
+    DifficultyCurve,
+    FactorModel,
+    IRTPredictor,
+    ItemMean,
+    LogisticScoreVectorRegression,
+    ScoreVectorRegression,
+    SelectedSources,
+)
 from efficient_evals.predict.base import Predictor
 from efficient_evals.select.anchors import AnchorPointsOriginal, AnchorPointsScoreVector
 from efficient_evals.select.base import Selector
@@ -99,3 +107,6 @@ register_predictor("item_mean", ItemMean)
 register_predictor("irt", IRTPredictor)
 register_predictor("score_vector_regression", ScoreVectorRegression)
 register_predictor("factor_model", FactorModel)
+register_predictor("difficulty_curve", DifficultyCurve)
+register_predictor("logistic_score_vector_regression", LogisticScoreVectorRegression)
+register_predictor("selected_sources", SelectedSources)

@@ -157,6 +157,12 @@ class EndpointSpec(_Strict):
                      way. For `openai-api/<name>` Inspect looks for <NAME>_BASE_URL
     headers          extra HTTP headers sent with every request (a gateway tag, for instance)
     max_connections  how many requests may be in flight at a time
+    request_timeout  seconds one request may take before it is abandoned and tried again.
+                     Left out, the provider's default applies (10 minutes for OpenAI-style
+                     endpoints), which is too short for a model that reasons at length
+    max_retries      how many times a failed or timed-out request is tried again. Left out,
+                     Inspect retries without end, and one request that can never finish
+                     holds up the whole run. With a limit, that item is reported as failed
     """
 
     inspect_prefix: str | None = None
@@ -164,6 +170,8 @@ class EndpointSpec(_Strict):
     base_url_env: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     max_connections: int | None = Field(default=None, ge=1)
+    request_timeout: int | None = Field(default=None, ge=1)
+    max_retries: int | None = Field(default=None, ge=0)
 
     def inspect_name(self, model: ModelSpec) -> str:
         if model.inspect_model:
