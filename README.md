@@ -1062,20 +1062,26 @@ on a plain random sample as well as on the IRT anchors: the gain comes from the 
 from the selection. The anchors with a plain mean are biased and no better than a random sample
 from n = 100. The forced intervals of the IRT estimators cover 99.8%, far too wide. See
 [docs/tinybenchmarks_results.md](docs/tinybenchmarks_results.md) for error, efficiency, coverage
-and interval width by method and budget. On the six leaderboard tasks replayed together
+and interval width by method and budget. When the targets are the top 30% of systems and the
+methods learn from the rest (the `top_score` split), the IRT estimators keep about half of
+that gain (median efficiency 1.4 to 1.5 at n = 100): the model scores systems better than
+any it has seen about a point too low, and that bias does not shrink with more items, so
+p-IRT falls below a plain random sample at n = 500 while gp-IRT stays above it on every
+task. A random sample and BestRand are unaffected. On the six leaderboard tasks replayed together
 (`configs/replay_tinybenchmarks_leaderboard_v1_suite.yaml`), fitting one ability per system
 from its answers on all six tasks roughly doubles the efficiency at 30 and 60 items per task
 (6.8 and 4.8 against 3.2 and 3.6 for a model per task) and makes no difference at 100; joint
 item parameters without the pooled ability do not help. The same note has those results.
 
-### Predictors: `ItemMean`, `IRTPredictor`, `ScoreVectorRegression`, `FactorModel`
+### Predictors: item mean, difficulty curve, IRT, factor model, score-vector regressions, selected sources
 
 **What.** A predictor gives a system's expected score on *every item* of a benchmark, from the
 history and, optionally, the system's scores on a few items.
 
 ```text
 Predictor.fit(frame, history)                -> FittedPredictor     once per history
-FittedPredictor.predict(positions, scores)   -> predictions [system, N items], each in [0, 1]
+FittedPredictor.predict(positions, scores, known=None)
+                                             -> predictions [system, N items], each in [0, 1]
 FittedPredictor.adaptive                     -> does it use the system's own scores?
 ```
 
@@ -1087,9 +1093,30 @@ predictions with a sample (PPI and its relatives), which are the next stage.
 | Predictor | Config kind | From the history | Fitted to the system |
 |---|---|---|---|
 | `ItemMean` | `item_mean` | each item's mean score | nothing: the same predictions for every system |
+| `DifficultyCurve` | `difficulty_curve` | how easy each item was (the log-odds of its mean score) | two numbers: a level and a slope on item easiness |
 | `IRTPredictor` | `irt` | item parameters of the IRT model | its ability |
-| `ScoreVectorRegression` | `score_vector_regression` | each item described by the history systems' scores on it | a ridge regression of its observed scores on those vectors (Zhang, Dorner and Hardt, 2025) |
 | `FactorModel` | `factor_model` | a vector per item and per system, P = sigmoid(u·v) (Wu, Nair and Candes, 2026) | its vector, from a prior and its answers |
+| `ScoreVectorRegression` | `score_vector_regression` | each item described by the history systems' scores on it | a ridge regression of its observed scores on those vectors (Zhang, Dorner and Hardt, 2025) |
+| `LogisticScoreVectorRegression` | `logistic_score_vector_regression` | the same vectors | a logistic regression with an `l2`, `l1` (lasso) or `elastic_net` penalty, its strength chosen by cross-validation |
+| `SelectedSources` | `selected_sources` | the same vectors, on every benchmark of a suite | which history systems predict this system, selected by a lasso on its results on *other* benchmarks |
+
+**Learning across benchmarks: `SelectedSources`.** A model fitted on "history systems' scores on
+the item" is not tied to a benchmark: it can predict any item for which those scores exist.
+`SelectedSources` uses that. Given a system's results on other benchmarks (`known`), it selects
+the few history systems that predict it (a lasso, with the strength chosen by leaving each
+known benchmark out in turn, and each choice checked for stability over random halves of the
+items), fits a model on them, and predicts a benchmark the system has not been run on at all.
+Those predictions are fixed before any item of the new benchmark is run, which is what an
+unbiased correction by a random sample needs. It needs a history that is a task of a
+[suite](#suites-suite-suiteplan-plan_suite-replay_suite).
+
+```python
+predictor = build_predictor({"kind": "selected_sources"})
+fitted = predictor.fit(suite["gsm8k"].frame, history=suite["gsm8k"])
+known = {"arc_challenge": (positions_arc, scores_arc), "mmlu": (positions_mmlu, scores_mmlu)}
+predictions = fitted.predict([], empty, known=known)     # nothing run on gsm8k yet
+fitted.select([], empty, known=known).names(0)           # the history systems kept, with frequencies
+```
 
 **How.**
 
@@ -1114,10 +1141,15 @@ prediction is the model's fitted value, not the observed score). With the IRT pr
   option as the selectors.
 - The ridge penalty of the score-vector regression (`alpha`, 10 in the paper) matters: with
   about as many history systems as observed items, a small penalty predicts single items worse
-  than the plain item mean. Raise `alpha` or lower `sources`.
+  than the plain item mean. Raise `alpha` or lower `sources`. The logistic version chooses it
+  by cross-validation.
+- Selecting history systems from one benchmark's sample alone is hard: with 30 to 120 observed
+  items the lasso was the weakest predictor on simulated data. Selection pays when it can
+  learn from the system's results on other benchmarks.
+- The difficulty curve, with two numbers per system, was close to the best predictors on
+  simulated data. It is the baseline any richer predictor has to beat.
 - The factor model needs PyTorch (the `irt` extra). Its fit is kept per history.
 - Right/wrong scores limit every predictor: an answer's own coin-flip noise cannot be predicted.
-  How predictable single answers are on the real benchmarks has not been measured yet.
 
 [docs/predictor_plan.md](docs/predictor_plan.md) has the first measurements (simulated data
 only), further predictors worth adding, and how predictors relate to GREG-type estimators.
@@ -1492,6 +1524,25 @@ interval width by method and budget, and for how little two models can show.
 the endpoint). Scores obtained before the failure are already stored, so a rerun calls only what
 failed. No estimate is made from an incomplete set of items. A missing key or endpoint address
 stops the run before anything is called.
+
+**When a run is interrupted** (Ctrl+C, a closed terminal). Inspect stops and leaves a log holding
+the answers that had come back. Their scores are read from that log and stored, the run stops
+without starting the next model, and the same command picks up where it left off.
+
+**Speed.** `endpoint.max_connections` is the number of calls in flight at once for a model.
+Models are run one after another, so this number sets the pace: a model that reasons at
+length can take one or two minutes per answer, which at 10 connections is about two hours
+for 1,000 items. Two configs can be run at the same time in two terminals; they share the
+cache safely.
+
+**Requests that never come back.** Set `endpoint.request_timeout` (seconds per request) and
+`endpoint.max_retries`. Without them an OpenAI-style client gives up on a request after 10
+minutes and Inspect then retries it without end. A model that reasons for longer than that
+on one question therefore never finishes, and because models run one after another, every
+model after it waits. This happened: two runs each stood still for hours on their last
+question. With both set, a request gets the time you allow, and an item that still fails
+after the retries is reported as a failed call and the run goes on. These are transport
+settings: they do not change what the model is asked or how it answers.
 
 **In code.**
 

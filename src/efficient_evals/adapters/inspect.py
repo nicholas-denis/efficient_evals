@@ -35,6 +35,7 @@ from dotenv import find_dotenv, load_dotenv
 from inspect_ai import Task, task_with
 from inspect_ai import eval as inspect_eval
 from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.log import EvalLog, list_eval_logs, read_eval_log
 from inspect_ai.scorer import value_to_float
 
 from efficient_evals.run.config import BenchmarkSpec, ModelSpec, RunConfig
@@ -100,6 +101,70 @@ def _score(value: Any, key: str | None) -> float:
     return number
 
 
+# Inspect providers whose HTTP client takes a `client_timeout` (seconds per request)
+CLIENT_TIMEOUT_PROVIDERS = ("openai", "openai-api", "vllm")
+
+
+def log_names(log_dir: str) -> set[str]:
+    """The log files in a folder (empty if the folder does not exist yet)."""
+    try:
+        return {info.name for info in list_eval_logs(log_dir)}
+    except FileNotFoundError:
+        return set()
+
+
+def interrupted_log(log_dir: str, model_name: str, before: set[str]) -> EvalLog | None:
+    """The log of a run that was interrupted, with the samples that had finished.
+
+    When a run is interrupted (Ctrl+C, a closed terminal), Inspect returns nothing, but it has
+    written a log with status `cancelled` holding every sample finished by then. This finds it:
+    the newest log for this model that was not in the folder before the run started.
+    """
+    for info in list_eval_logs(log_dir):  # newest first
+        if info.name in before:
+            continue
+        if read_eval_log(info, header_only=True).eval.model == model_name:
+            return read_eval_log(info)
+    return None
+
+
+def scores_from_log(
+    log: EvalLog, item_ids: Sequence[str], scorer: str = "", value_key: str | None = None
+) -> tuple[dict[str, float], dict[str, str]]:
+    """The scores of a log's samples, and for every other item what went wrong.
+
+    Only the items of `item_ids` are returned. A sample with an error, or without the score
+    asked for, is reported as failed; so is an item the log has no sample for.
+    """
+    wanted = set(item_ids)
+    scores: dict[str, float] = {}
+    failed: dict[str, str] = {}
+    for sample in log.samples or []:
+        item = str(sample.id)
+        if item not in wanted:
+            continue
+        if sample.error is not None:
+            failed[item] = sample.error.message
+            continue
+        reported = sample.scores or {}
+        name = scorer or (next(iter(reported)) if len(reported) == 1 else "")
+        if name not in reported:
+            failed[item] = (
+                f"no score named '{name}' (the task reports {sorted(reported)}); set "
+                "`scorer` in the benchmark definition"
+            )
+            continue
+        try:
+            scores[item] = _score(reported[name].value, value_key)
+        except ValueError as problem:
+            failed[item] = str(problem)
+    overall = log.error.message if log.error is not None else f"the run ended as '{log.status}'"
+    for item in item_ids:
+        if item not in scores and item not in failed:
+            failed[item] = overall
+    return scores, failed
+
+
 class InspectBackend:
     """Runs benchmarks through Inspect. One instance serves a whole run."""
 
@@ -137,6 +202,8 @@ class InspectBackend:
 
         Calls that fail do not stop the others: each failed sample is reported with its error.
         If Inspect cannot run at all, every item is reported as failed with the reason.
+        If the run is interrupted, the samples finished by then are returned and the outcome
+        says `interrupted`.
         """
         assert spec.inspect is not None
         task, samples = self._task(spec)
@@ -152,13 +219,23 @@ class InspectBackend:
             options["extra_headers"] = dict(config.endpoint.headers)
         if config.endpoint.max_connections:
             options["max_connections"] = config.endpoint.max_connections
+        if config.endpoint.max_retries is not None:
+            options["max_retries"] = config.endpoint.max_retries
         source = f"inspect_ai {metadata.version('inspect_ai')}; task {spec.inspect.task}"
         if task.version:
             source += f" version {task.version}"
+        model_name = config.endpoint.inspect_name(model)
+        if config.endpoint.request_timeout:
+            options["attempt_timeout"] = config.endpoint.request_timeout
+            # these providers cut a request off themselves (after 10 minutes by default),
+            # so a longer limit has to be given to their client as well
+            if model_name.split("/")[0] in CLIENT_TIMEOUT_PROVIDERS:
+                options["model_args"] = {"client_timeout": config.endpoint.request_timeout}
+        before = log_names(config.log_dir)
         try:
-            (log,) = inspect_eval(
+            logs = inspect_eval(
                 chosen,
-                model=config.endpoint.inspect_name(model),
+                model=model_name,
                 log_dir=config.log_dir,
                 display="none",
                 fail_on_error=False,  # a failed sample is recorded; the others go on
@@ -168,27 +245,16 @@ class InspectBackend:
             reason = f"{type(problem).__name__}: {problem}"
             return RunOutcome({}, dict.fromkeys(item_ids, reason), source=source)
 
-        scores: dict[str, float] = {}
-        failed: dict[str, str] = {}
-        for sample in log.samples or []:
-            item = str(sample.id)
-            if sample.error is not None:
-                failed[item] = sample.error.message
-                continue
-            reported = sample.scores or {}
-            name = scorer or (next(iter(reported)) if len(reported) == 1 else "")
-            if name not in reported:
-                failed[item] = (
-                    f"no score named '{name}' (the task reports {sorted(reported)}); set "
-                    "`scorer` in the benchmark definition"
-                )
-                continue
-            try:
-                scores[item] = _score(reported[name].value, value_key or None)
-            except ValueError as problem:
-                failed[item] = str(problem)
-        overall = log.error.message if log.error is not None else f"the run ended as '{log.status}'"
-        for item in item_ids:
-            if item not in scores and item not in failed:
-                failed[item] = overall
-        return RunOutcome(scores, failed, log=str(log.location), source=source)
+        # An interrupted run comes back empty; what it finished is in the log it wrote.
+        log = logs[0] if logs else interrupted_log(config.log_dir, model_name, before)
+        if log is None:
+            reason = "the run was interrupted before anything was written"
+            return RunOutcome({}, dict.fromkeys(item_ids, reason), source=source, interrupted=True)
+        scores, failed = scores_from_log(log, item_ids, scorer, value_key or None)
+        return RunOutcome(
+            scores,
+            failed,
+            log=str(log.location),
+            source=source,
+            interrupted=not logs or log.status == "cancelled",
+        )

@@ -528,6 +528,7 @@ for each benchmark:
         outcome = backend.run(missing items)     only if something is missing
         cache.put(outcome.scores)                at once, before anything else
         failures -> reported loudly; no estimate from an incomplete set
+        interrupted -> scores stored, rows written, the run stops
         result  = plan.estimate(scores)          one row per model and benchmark
 ```
 
@@ -560,6 +561,15 @@ Design rules:
 - **A backend never raises for a failed call.** It returns the failure in `RunOutcome.failed`
   with the endpoint's message. It raises `CallsFailed` only from `preflight`, when nothing can
   be called at all.
+- **An interrupted run loses nothing.** A backend that is stopped from outside returns what
+  had finished, with `RunOutcome.interrupted = True`. The loop stores those scores, writes
+  the rows so far and raises `KeyboardInterrupt`, so no further model is started. The
+  Inspect backend gets the finished samples from the log Inspect leaves behind
+  (`interrupted_log`, `scores_from_log` in `adapters/inspect.py`): an interrupted
+  `inspect_ai.eval` returns an empty list, not the log.
+- **No request holds up a run.** `endpoint.request_timeout` and `endpoint.max_retries` bound
+  the time one item can take; an item that exhausts them is a failed call, reported like any
+  other. Without them one endless retry stops every model queued behind it.
 
 Writing another backend (another harness, a local runner) means implementing the three methods
 of `Backend`; `tests/test_run.py` has a 30-line stand-in to copy. Item ids must be stable from
@@ -579,7 +589,9 @@ option, so any predictor works with any of them.
 | Piece | Role |
 |---|---|
 | `Predictor` (`predict/base.py`) | a protocol: `fit(frame, *, history) -> FittedPredictor` |
-| `FittedPredictor` | `predict(positions, scores) -> [system, N]`, and `adaptive` |
+| `FittedPredictor` | `predict(positions, scores, known=None) -> [system, N]`, and `adaptive` |
+| `Known` | the optional third input: the same systems' results on other benchmarks, `{task: (positions, scores)}` |
+| `fit_logistic`, `choose_alpha` (`predict/logistic.py`) | penalised logistic regression (ridge, lasso, elastic net) for many systems at once on shared features, and the choice of its strength by leaving groups of rows out |
 | `check_observed`, `need_history` | input checks to reuse |
 | `imputed_score` | the benchmark score the predictions imply when observed scores are kept |
 | `build_predictor`, `register_predictor` (`registry.py`) | predictors by `kind` in configs |
@@ -599,6 +611,12 @@ Rules for a new predictor:
   setting that changes it in the key, as `FactorModel` does.
 - **Draw history systems with `draw_systems`,** and take a `focus` option if you subsample
   them, so that mixed histories and the focus work for your predictor too.
+- **Accept `known`, and ignore it unless you learn across benchmarks.** A predictor that does
+  (`SelectedSources`) finds the other benchmarks through `suite_of(history)`, and says
+  `adaptive = False` when its predictions use nothing from the benchmark being predicted.
+- **Reuse the logistic solver.** A predictor that regresses a system's scores on item features
+  should call `fit_logistic`: it handles all systems in one pass, per-system penalties, row
+  weights and a mask of allowed coefficients.
 - **Be batched.** `scores` has one row per system; replay calls `predict` with hundreds of
   systems at once. Avoid a Python loop over systems where a batched solve will do
   (`ScoreVectorRegression` solves one n-by-n system for all systems together).

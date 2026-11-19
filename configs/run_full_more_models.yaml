@@ -18,16 +18,18 @@ models:
   - bedrock/qwen.qwen3-32b-v1:0
   - bedrock/nvidia.nemotron-super-3-120b
   - bedrock/us.xai.grok-4.7
-  - deepinfra/Qwen/Qwen3.8-27B
   - fireworks_ai/minimax-m3
   - bedrock/us.moonshotai.kimi-k3
+  - deepinfra/Qwen/Qwen3.8-27B   # last: one question left on which it reasons for over 10 minutes
 
 endpoint:
   inspect_prefix: openai-api/las
   api_key_env: LAS_API_KEY
   base_url_env: LAS_BASE_URL
   headers: {x-litellm-tags: benchmarking}
-  max_connections: 10
+  max_connections: 30     # calls in flight at once; some models take a minute or more per answer
+  request_timeout: 1800   # seconds per request; a few answers reason for over 10 minutes
+  max_retries: 3          # then the item is reported as failed and the run goes on
 
 # no `method`: every item of each benchmark is run
 

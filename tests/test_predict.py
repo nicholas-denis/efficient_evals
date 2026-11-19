@@ -204,3 +204,174 @@ def test_predictors_need_complete_history() -> None:
     for predictor in (ItemMean(), ScoreVectorRegression(), FactorModel(steps=1)):
         with pytest.raises(ValueError, match="score on every item"):
             predictor.fit(FRAME, history=partial)
+
+
+# ---------------------------------------------------------------- penalised logistic regression
+
+
+def test_logistic_solver_matches_scikit_learn() -> None:
+    linear_model = pytest.importorskip("sklearn.linear_model")
+    from efficient_evals.predict.logistic import fit_logistic
+
+    features = HISTORY.scores.T.astype(float)[:, :30]  # 240 items described by 30 history systems
+    x, y = features[SEEN], SCORES[:3]
+    for l1_ratio, alpha in ((0.0, 5.0), (1.0, 2.0), (0.5, 3.0)):
+        fit = fit_logistic(x, y, alpha, l1_ratio)
+        ours = fit.predict(features)
+        for system in range(3):
+            reference = linear_model.LogisticRegression(
+                penalty="elasticnet",
+                l1_ratio=l1_ratio,
+                C=1 / alpha,
+                solver="saga",
+                max_iter=100_000,
+                tol=1e-10,
+            ).fit(x, y[system])
+            assert np.abs(ours[system] - reference.predict_proba(features)[:, 1]).max() < 5e-3
+        if l1_ratio == 1.0:  # the lasso sets coefficients exactly to zero
+            assert (fit.coefficients == 0).mean() > 0.3
+
+
+def test_logistic_solver_options() -> None:
+    from efficient_evals.predict.logistic import choose_alpha, fit_logistic, log_loss
+
+    features = HISTORY.scores.T.astype(float)[:, :30]
+    x, y = features[SEEN], SCORES[:6]
+    both = fit_logistic(x, y, [1.0, 1.0, 1.0, 50.0, 50.0, 50.0])  # a strength per system
+    assert np.allclose(both.coefficients[:3], fit_logistic(x, y[:3], 1.0).coefficients, atol=1e-5)
+    assert np.abs(both.coefficients[3:]).max() < np.abs(both.coefficients[:3]).max()
+    # coefficients a system may not use stay at zero
+    allowed = np.zeros((6, 30), dtype=bool)
+    allowed[:, :4] = True
+    limited = fit_logistic(x, y, 1.0, allowed=allowed)
+    assert (limited.coefficients[:, 4:] == 0).all() and (limited.coefficients[:, :4] != 0).any()
+    # a row with weight 2 counts like the same row twice
+    weights = np.ones(60)
+    weights[:10] = 2.0
+    doubled = fit_logistic(np.vstack([x, x[:10]]), np.hstack([y, y[:, :10]]), 1.0)
+    weighted = fit_logistic(x, y, 1.0, weights=weights)
+    assert np.allclose(weighted.predict(features), doubled.predict(features), atol=1e-4)
+    # starting from another fit ends at the same place
+    again = fit_logistic(x, y, 1.0, start=fit_logistic(x, y, 30.0))
+    assert np.allclose(
+        again.predict(features), fit_logistic(x, y, 1.0).predict(features), atol=1e-4
+    )
+
+    groups = np.arange(60) % 4
+    chosen, losses = choose_alpha(x, y, [0.1, 1.0, 10.0, 100.0], groups)
+    assert (
+        chosen.shape == (6,)
+        and losses.shape == (6, 4)
+        and set(chosen.tolist()) <= {0.1, 1.0, 10.0, 100.0}
+    )
+    assert np.array_equal(chosen, np.array([0.1, 1.0, 10.0, 100.0])[losses.argmin(axis=1)])
+    by_hand = np.mean(
+        [
+            log_loss(
+                y[:, groups == g],
+                fit_logistic(x[groups != g], y[:, groups != g], 10.0).predict(x[groups == g]),
+            )
+            for g in range(4)
+        ],
+        axis=0,
+    )
+    assert np.allclose(losses[:, 2], by_hand, atol=1e-4)
+    for bad in ({"l1_ratio": 2.0}, {"weights": -np.ones(60)}, {"alpha": -1.0}):
+        with pytest.raises(ValueError):
+            fit_logistic(x, y, **{"alpha": 1.0, **bad})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="two groups"):
+        choose_alpha(x, y, [1.0], np.zeros(60))
+
+
+def test_difficulty_curve() -> None:
+    linear_model = pytest.importorskip("sklearn.linear_model")
+    from efficient_evals.predict import DifficultyCurve
+
+    fitted = DifficultyCurve().fit(FRAME, history=HISTORY)
+    predictions = fitted.predict(SEEN, SCORES)
+    assert (
+        predictions.shape == (40, 240)
+        and fitted.adaptive
+        and ((predictions > 0) & (predictions < 1)).all()
+    )
+    means = np.clip(HISTORY.scores.mean(axis=0), 0.5 / 120, 1 - 0.5 / 120)
+    assert np.allclose(fitted.easiness, np.log(means / (1 - means)))
+
+    # without penalties it is a plain logistic regression on item easiness
+    free = DifficultyCurve(slope_penalty=0.0, level_penalty=1e-9).fit(FRAME, history=HISTORY)
+    parameters = free.parameters(SEEN, SCORES)
+    for system in (0, 11):
+        reference = linear_model.LogisticRegression(C=1e9, max_iter=10_000).fit(
+            free.easiness[SEEN, None], SCORES[system]
+        )
+        assert parameters[system] == pytest.approx(
+            [reference.intercept_[0], reference.coef_[0, 0]], abs=2e-3
+        )
+    # level 0 and slope 1 are the average history system: with nothing observed, the item means
+    nothing = fitted.predict([], np.empty((2, 0)))
+    assert np.allclose(nothing, means[None, :])
+    # every answer right, or every one wrong: finite, and the whole curve moves
+    extremes = fitted.predict(SEEN, np.vstack([np.ones(60), np.zeros(60)]))
+    assert (
+        np.isfinite(extremes).all()
+        and extremes[0].min() > means.min()
+        and extremes[1].max() < means.max()
+    )
+    assert extremes[0].mean() > 0.95 and extremes[1].mean() < 0.05
+
+    # it predicts single items better than the item mean, with two numbers per system
+    baseline = brier(ItemMean().fit(FRAME, history=HISTORY).predict(SEEN, SCORES))
+    assert brier(predictions) < 0.7 * baseline
+    truth = TARGETS.truth()
+    assert (
+        np.abs(imputed_score(predictions, SEEN, SCORES) - truth).mean()
+        < np.abs(SCORES.mean(axis=1) - truth).mean()
+    )
+    with pytest.raises(ValueError):
+        DifficultyCurve(level_penalty=0.0)
+
+
+def test_logistic_score_vector_regression() -> None:
+    from efficient_evals.predict import LogisticScoreVectorRegression
+
+    baseline = brier(ItemMean().fit(FRAME, history=HISTORY).predict(SEEN, SCORES))
+    by_default = LogisticScoreVectorRegression().fit(FRAME, history=HISTORY)
+    predictions = by_default.predict(SEEN, SCORES)
+    assert predictions.shape == (40, 240) and ((predictions > 0) & (predictions < 1)).all()
+    # the penalty is chosen for each system: the case that over-fits at a fixed small penalty
+    # (120 history systems, 60 observed items) is now better than the item mean
+    assert brier(predictions) < 0.6 * baseline
+    weak = (
+        LogisticScoreVectorRegression(alpha=0.3).fit(FRAME, history=HISTORY).predict(SEEN, SCORES)
+    )
+    assert brier(weak) > brier(predictions)
+
+    lasso = LogisticScoreVectorRegression(penalty="l1").fit(FRAME, history=HISTORY)
+    model = lasso.model(SEEN, SCORES)
+    used = (model.coefficients != 0).sum(axis=1)
+    assert used.max() < 60 and np.median(used) < 30  # a few of the 120 history systems each
+    assert brier(lasso.predict(SEEN, SCORES)) < baseline
+    mixed = LogisticScoreVectorRegression(
+        penalty="elastic_net", l1_ratio=0.3, alpha=5.0, sources=40
+    )
+    assert mixed.mix == 0.3 and mixed.fit(FRAME, history=HISTORY).features.shape == (240, 40)
+
+    assert (
+        build_predictor(
+            {"kind": "logistic_score_vector_regression", "penalty": "l1", "alpha": 2.0}
+        ).alpha
+        == 2.0
+    )  # type: ignore[attr-defined]
+    assert build_predictor({"kind": "difficulty_curve", "slope_penalty": 0.5}).slope_penalty == 0.5  # type: ignore[attr-defined]
+    for bad in (
+        {"penalty": "l0"},
+        {"alpha": 0},
+        {"alpha": "auto"},
+        {"l1_ratio": 1.0},
+        {"folds": 1},
+        {"alphas": ()},
+    ):
+        with pytest.raises(ValueError):
+            LogisticScoreVectorRegression(**bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="at least two observed items"):
+        by_default.predict([3], np.ones((1, 1)))

@@ -37,7 +37,7 @@ from efficient_evals.data.focus import Focus
 from efficient_evals.data.frame import ItemFrame
 from efficient_evals.data.matrix import draw_systems
 
-from .base import FloatArray, check_observed, need_history
+from .base import FloatArray, Known, check_observed, need_history
 
 if TYPE_CHECKING:
     from efficient_evals.data.matrix import ScoreMatrix
@@ -122,7 +122,9 @@ class _FittedFactorModel:
             u = u + (values[:, j] - p)[:, None] * (covariance @ v)
         return u
 
-    def predict(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> FloatArray:
+    def predict(
+        self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
+    ) -> FloatArray:
         return _sigmoid(self.vectors(positions, scores) @ self.items.T)
 
 

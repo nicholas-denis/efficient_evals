@@ -12,7 +12,7 @@ import numpy.typing as npt
 from efficient_evals.data.frame import ItemFrame
 from efficient_evals.models.irt import IRTModel, IRTSettings, irt_for
 
-from .base import FloatArray, check_observed, need_history
+from .base import FloatArray, Known, check_observed, need_history
 
 if TYPE_CHECKING:
     from efficient_evals.data.matrix import ScoreMatrix
@@ -23,7 +23,9 @@ class _FittedItemMean:
     means: FloatArray
     adaptive: bool = False
 
-    def predict(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> FloatArray:
+    def predict(
+        self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
+    ) -> FloatArray:
         _, values = check_observed(positions, scores, len(self.means))
         return np.tile(self.means, (len(values), 1))
 
@@ -47,7 +49,9 @@ class _FittedIRT:
     model: IRTModel
     adaptive: bool = True
 
-    def predict(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> FloatArray:
+    def predict(
+        self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
+    ) -> FloatArray:
         where, values = check_observed(positions, scores, len(self.model.item_ids))
         threshold = self.model.info.get("threshold")
         responses = values if threshold is None else (values > threshold).astype(np.float64)

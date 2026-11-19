@@ -19,7 +19,10 @@ The predictions cover every item, the observed ones included. For an observed it
 prediction is the model's fitted value, not the observed score: an estimator that corrects
 predictions with residuals needs both.
 
-`adaptive` says whether the predictions depend on the system's own scores. A predictor that
+A third, optional input is `known`: the system's scores on other benchmarks. A predictor that
+learns across benchmarks uses it; the others ignore it.
+
+`adaptive` says whether the predictions depend on the system's own scores on this benchmark. A predictor that
 is not adaptive (the item mean) gives the same row for every system. For an adaptive one, the
 predictions on the items it was shown are fitted to those very scores, which matters to any
 estimator that wants an honest residual: either the predictor is shown other items than the
@@ -28,6 +31,7 @@ ones being corrected, or the correction is cross-fitted.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -40,6 +44,9 @@ if TYPE_CHECKING:
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.intp]
+# what a system is already known to score on other benchmarks: task name -> (positions in
+# that task's frame, scores [system, len(positions)]), the systems in the same order
+Known = Mapping[str, tuple[npt.ArrayLike, npt.ArrayLike]]
 
 
 class FittedPredictor(Protocol):
@@ -50,8 +57,14 @@ class FittedPredictor(Protocol):
         """Whether the predictions use the system's own scores."""
         ...
 
-    def predict(self, positions: npt.ArrayLike, scores: npt.ArrayLike) -> FloatArray:
-        """Predicted score on every item of the frame, for each system: [system, N]."""
+    def predict(
+        self, positions: npt.ArrayLike, scores: npt.ArrayLike, known: Known | None = None
+    ) -> FloatArray:
+        """Predicted score on every item of the frame, for each system: [system, N].
+
+        `known`, when given, holds the same systems' scores on other benchmarks. Most
+        predictors ignore it; one that learns across benchmarks needs it.
+        """
         ...
 
 
