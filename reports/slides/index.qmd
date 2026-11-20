@@ -1,0 +1,617 @@
+---
+title: "Efficient evals"
+subtitle: "Estimating a model's score on a whole benchmark from a few of its items, with an interval you can trust"
+date: 2026-11-20
+date-format: "D MMMM YYYY"
+format:
+  revealjs:
+    theme: [default, theme.scss]
+    width: 1280
+    height: 720
+    margin: 0.05
+    center: false
+    transition: none
+    background-transition: none
+    slide-number: c/t
+    hash: true
+    controls: true
+    progress: true
+    preview-links: false
+    html-math-method: plain
+    footer: "efficient-evals"
+    include-in-header: assets/header.html
+---
+
+## One workflow: seed sampler → predictor → estimator, all fed by a history
+
+```{=html}
+<svg class="diagram" viewBox="0 0 1160 430" role="img" aria-label="Workflow: a history feeds a seed sampler, a predictor and an estimator; the new model is run only on the chosen items">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker>
+    <marker id="ahs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead strong"/></marker>
+  </defs>
+  <rect class="box history" x="20" y="8" width="1120" height="66" rx="12"/>
+  <text class="title" x="44" y="36">History</text>
+  <text class="text" x="44" y="60">full results of past systems: M systems × N items, each item in one benchmark · borrowed, own or mixed · optional for every stage</text>
+  <line class="link" x1="170" y1="74" x2="170" y2="126" marker-end="url(#ah)"/>
+  <line class="link" x1="580" y1="74" x2="580" y2="126" marker-end="url(#ah)"/>
+  <line class="link" x1="990" y1="74" x2="990" y2="126" marker-end="url(#ah)"/>
+
+  <rect class="box accent" x="20" y="130" width="300" height="150" rx="12"/>
+  <circle class="numdot" cx="46" cy="159" r="13"/><text class="num" x="46" y="164" text-anchor="middle">1</text>
+  <text class="title" x="68" y="166">Seed sampler</text>
+  <text class="text" x="36" y="196">which items to run</text>
+  <text class="text" x="36" y="220">SRS · anchor points ·</text>
+  <text class="text" x="36" y="240">IRT anchors · BestRand</text>
+  <text class="mono" x="36" y="266">→ item ids + how chosen (π)</text>
+
+  <rect class="box accent" x="430" y="130" width="300" height="150" rx="12"/>
+  <circle class="numdot" cx="456" cy="159" r="13"/><text class="num" x="456" y="164" text-anchor="middle">2</text>
+  <text class="title" x="478" y="166">Predictor</text>
+  <text class="text" x="446" y="196">expected score on every item</text>
+  <text class="text" x="446" y="220">item mean · difficulty curve ·</text>
+  <text class="text" x="446" y="240">IRT · factor model · ridge</text>
+  <text class="mono" x="446" y="266">→ f: one value per item</text>
+
+  <rect class="box accent" x="840" y="130" width="300" height="150" rx="12"/>
+  <circle class="numdot" cx="866" cy="159" r="13"/><text class="num" x="866" y="164" text-anchor="middle">3</text>
+  <text class="title" x="888" y="166">Estimator</text>
+  <text class="text" x="856" y="196">benchmark score + interval</text>
+  <text class="text" x="856" y="220">mean · SRS mean · p-IRT ·</text>
+  <text class="text" x="856" y="240">difference · GREG · PPI</text>
+  <text class="mono" x="856" y="266">→ estimate, interval, its kind</text>
+
+  <line class="link strong" x1="320" y1="205" x2="426" y2="205" marker-end="url(#ahs)"/>
+  <text class="label" x="373" y="196" text-anchor="middle">chosen items</text>
+  <line class="link strong" x1="730" y1="205" x2="836" y2="205" marker-end="url(#ahs)"/>
+  <text class="label" x="783" y="196" text-anchor="middle">predictions f</text>
+
+  <rect class="box wash" x="20" y="340" width="1120" height="76" rx="12"/>
+  <text class="title" x="44" y="372">New model</text>
+  <text class="text" x="44" y="398">is run on the chosen items only: looked up in the result cache, or run through Inspect</text>
+  <line class="link strong" x1="170" y1="280" x2="170" y2="336" marker-end="url(#ahs)"/>
+  <text class="label" x="180" y="314">item ids</text>
+  <line class="link strong" x1="580" y1="340" x2="580" y2="284" marker-end="url(#ahs)"/>
+  <text class="label" x="590" y="314">its scores y</text>
+  <line class="link strong" x1="990" y1="340" x2="990" y2="284" marker-end="url(#ahs)"/>
+  <text class="label" x="1000" y="314">its scores y</text>
+</svg>
+```
+
+::: {.takeaway}
+Each piece is chosen by name in one YAML config. Any compatible combination works, and an
+incompatible one raises an error instead of returning a number.
+:::
+
+::: {.notes}
+The split between choosing items and estimating from them is the main design choice of the
+repo (README, "The problem and the flow"). The same subset can feed several estimators and
+the same estimator several subsets.
+:::
+
+## The history: what every method can learn from {.smaller}
+
+:::: {.columns}
+::: {.column width="50%"}
+```{=html}
+<div class="chart" data-chart="history-matrix" data-height="430"></div>
+```
+:::
+
+::: {.column width="48%"}
+- A **score matrix**: *M* systems × *N* items, one score in [0, 1] per cell, mostly
+  right/wrong.
+- Every item belongs to **one benchmark** (its *frame*). An estimate is always one model on
+  one benchmark, never pooled across benchmarks.
+- **History**: systems with full results. **Target**: a new model we see on a few items.
+- **Borrowed** history: the same questions scored by another harness, joined through an
+  item map checked by question text (1,319 of 1,319 and 1,000 of 1,000).
+- Three histories in the experiment:
+  - <span class="sw borrowed"></span>**borrowed**: the downloaded results only
+  - <span class="sw own"></span>**own**: models we ran ourselves
+  - <span class="sw mixed"></span>**mixed**: both, with our models always in any draw
+:::
+::::
+
+::: {.source}
+Illustration with made-up cells; the shape is the real one (`ScoreMatrix`, `ItemFrame`, `run/history.py`).
+:::
+
+## Seed samplers: which items to run
+
+:::: {.grid .grid-4}
+::: {.card .accent}
+[Simple random sample]{.card-title}
+
+*n* items uniformly at random, without replacement.
+
+The reference: its interval assumes nothing about the model.
+
+[[no history]{.tag} [known π = n/N]{.tag .yes}]{.tags}
+:::
+
+::: {.card}
+[Anchor points]{.card-title}
+
+Describe each item by its scores across history systems; k-means; keep the item nearest
+each centre. Weight = the cluster's share of the benchmark.
+
+[Vivek et al., EACL 2024; the tinyBenchmarks baseline]{.cite}
+
+[[learns from history]{.tag} [π unknown]{.tag .no}]{.tags}
+:::
+
+::: {.card}
+[IRT anchors (tinyBenchmarks)]{.card-title}
+
+Fit a multidimensional 2-parameter IRT model,
+P(right) = σ(**a**ᵢ·**θ** − bᵢ); k-means on the item parameters; keep the item nearest each
+centre.
+
+[Maia Polo et al., ICML 2024]{.cite}
+
+[[learns from history]{.tag} [π unknown]{.tag .no}]{.tags}
+:::
+
+::: {.card}
+[BestRand]{.card-title}
+
+Draw a pool of 4*n* items, then 128 random subsets of *n*. Keep the subset on which 5 probe
+systems score most like they do on the whole pool: a balanced sample, by rejection.
+
+[Ling et al., arXiv 2611.00883]{.cite}
+
+[[learns from history]{.tag} [π unknown]{.tag .no}]{.tags}
+:::
+::::
+
+::: {.takeaway}
+Only the random sample has known inclusion probabilities. Everything else is a **seed**: its
+items count exactly, but on their own they give no design-based interval.
+:::
+
+::: {.notes}
+BestRand's items are random, but the search makes each item's chance of inclusion unknown,
+so the code records them as take-all. All four are checked against the authors' code: for
+BestRand, the same items in all 720 cases of the reference fixture.
+:::
+
+## Predictors: an expected score for every item
+
+| Predictor | Learned from the history | Fitted to the new model |
+|---|---|---|
+| Item mean | each item's mean score | nothing: the same for every model |
+| Difficulty curve | each item's easiness (log-odds of its mean) | 2 numbers: a level and a slope |
+| IRT | item parameters **a**ᵢ, bᵢ | its ability **θ** |
+| Factor model | a vector per item, P = σ(**u**·**v**) (Wu, Nair & Candès 2026) | its vector, from a prior and its answers |
+| Score-vector ridge | each item as the history systems' scores on it (Zhang, Dorner & Hardt 2025) | a ridge regression of its scores on those vectors |
+| Selected sources | the same vectors, on every benchmark of a suite | which history systems predict it, chosen on other benchmarks |
+
+: {.striped}
+
+::: {.takeaway}
+A predictor is not an estimator: it gives no benchmark score and no interval. How its
+predictions are used is the estimator's decision, so any predictor works with any estimator.
+:::
+
+::: {.notes}
+"Ridge" in the results means the score-vector regression. Selected sources was not in the
+history experiment: the downloaded history has no system with results on both benchmarks.
+:::
+
+## Estimators: from scores and predictions to a number and an interval
+
+:::: {.grid .grid-3}
+::: {.card}
+[No predictor]{.card-title}
+
+The plain mean of the chosen items' scores. For a random sample its interval follows from
+the draw: **t, z, exact or Wilson**. Anchor weights give a weighted mean.
+:::
+
+::: {.card}
+[Plug-in (model-based)]{.card-title}
+
+Observed scores, plus the predictions for every other item, over *N*. **p-IRT** and
+**gp-IRT** of tinyBenchmarks are this. Right as far as the model is right, with no
+correction and no design-based interval.
+:::
+
+::: {.card .accent}
+[Prediction-powered (corrected)]{.card-title}
+
+::: {.formula}
+μ̂ = mean over all N of f + mean over the sample of (y − f)
+:::
+
+The sample measures the predictor's error and removes it. **Unbiased whatever f is**; a good
+f only narrows the interval. Variants: difference, GREG, cross-fitted, PPI, PPI++.
+:::
+::::
+
+| The predictor's fit uses… | with a random part | with a seed only |
+|---|---|---|
+| none of the answers it corrects | difference estimator (exact) | classic PPI |
+| the observed answers, few numbers per model | GREG | cross-PPI |
+| the observed answers, many numbers per model | cross-fitted difference | cross-PPI |
+
+: {.striped}
+
+[The setup decides which estimator it is. Every interval states what it rests on:
+**design** (the random draw), **assumed** (treats chosen items as random), or none.]{.small .muted}
+
+## Seed + random sample: a valid probability sample from any seed
+
+```{=html}
+<div class="chart" data-chart="seed-strip" data-width="1100" data-height="175"></div>
+```
+
+::: {.formula}
+| μ̂      = ( Σ_C y  +  (N − c) · [ mean_R f  +  mean_s (y − f) ] ) / N
+| Var(μ̂) = ((N − c) / N)² · (1 − r / (N − c)) · var_s(y − f) / r
+:::
+
+- **The seed counts exactly.** Nothing fitted on it can bias the estimate.
+- **Only the *r* random items carry variance**, so the interval is design-based again,
+  whatever seed sampler and whatever predictor were used. With f = 0 it is the plain
+  stratified mean.
+- **The price:** of the *c* + *r* items, only *r* measure the error. [The appendix shows
+  what that costs at equal totals.]{.content-hidden when-meta="without-appendix"}
+
+::: {.notes}
+docs/estimator_plan.md has the derivations. In code: selectors [{kind: bestrand},
+{kind: srs, n: 50}] with any predictor and kind: prediction_powered.
+:::
+
+## Caching: every score is computed once
+
+```{=html}
+<svg class="diagram" viewBox="0 0 1160 300" role="img" aria-label="Cache flow: a score is loaded from disk if cached, otherwise run through Inspect and stored at once">
+  <defs>
+    <marker id="ahc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead strong"/></marker>
+  </defs>
+  <rect class="box" x="10" y="95" width="250" height="110" rx="12"/>
+  <text class="title" x="30" y="130">Need a score</text>
+  <text class="mono" x="30" y="158">task · item · provider ·</text>
+  <text class="mono" x="30" y="178">model · context · repeat</text>
+  <line class="link strong" x1="260" y1="150" x2="316" y2="150" marker-end="url(#ahc)"/>
+
+  <polygon class="box accent" points="420,82 520,150 420,218 320,150"/>
+  <text class="title" x="420" y="146" text-anchor="middle" style="font-size:17px">In the</text>
+  <text class="title" x="420" y="168" text-anchor="middle" style="font-size:17px">cache?</text>
+
+  <path class="link yes" d="M420,82 V52 H596" marker-end="url(#ahc)"/>
+  <text class="yes-text" x="432" y="44">yes</text>
+  <path class="link no" d="M420,218 V250 H596" marker-end="url(#ahc)"/>
+  <text class="no-text" x="432" y="274">no</text>
+
+  <rect class="box" x="600" y="8" width="300" height="88" rx="12"/>
+  <text class="title" x="620" y="40">Load from disk</text>
+  <text class="text" x="620" y="64">SQLite rows + memory-mapped blocks</text>
+  <text class="text" x="620" y="84">no endpoint is called</text>
+
+  <rect class="box" x="600" y="206" width="300" height="88" rx="12"/>
+  <text class="title" x="620" y="238">Run it through Inspect AI</text>
+  <text class="text" x="620" y="262">only the missing items, any endpoint</text>
+  <text class="text" x="620" y="282">failed calls are reported, never scored</text>
+
+  <line class="link strong" x1="900" y1="250" x2="936" y2="250" marker-end="url(#ahc)"/>
+  <rect class="box" x="940" y="206" width="210" height="88" rx="12"/>
+  <text class="title" x="960" y="238">Store at once</text>
+  <text class="text" x="960" y="262">before anything else, so an</text>
+  <text class="text" x="960" y="282">interrupted run loses nothing</text>
+
+  <line class="link strong" x1="900" y1="52" x2="936" y2="52" marker-end="url(#ahc)"/>
+  <rect class="box wash" x="940" y="8" width="210" height="88" rx="12"/>
+  <text class="title" x="960" y="40">Scores</text>
+  <text class="text" x="960" y="64">identical either way: no</text>
+  <text class="text" x="960" y="84">method can tell the two apart</text>
+  <line class="link strong" x1="1045" y1="206" x2="1045" y2="100" marker-end="url(#ahc)"/>
+</svg>
+```
+
+:::: {.grid .grid-3}
+::: {.card}
+[The key]{.card-title}
+*Context* is everything that changes a score: harness, scorer, generation settings, task
+version. Results under different contexts are never mixed.
+:::
+::: {.card}
+[Downloaded data lives here too]{.card-title}
+About 238 million downloaded scores sit in 16 dense blocks, so replaying a method and running
+it live go through the same code.
+:::
+::: {.card}
+[Live runs]{.card-title}
+72,928 scores from 33 models run here. The same config run twice makes zero calls the
+second time.
+:::
+::::
+
+# What we ran
+
+## The models run here: 29 recent models, two benchmarks, every item
+
+:::: {.columns}
+::: {.column width="50%"}
+```{=html}
+<div class="chart" data-chart="pool-scatter" data-width="580" data-height="440"></div>
+```
+:::
+
+::: {.column width="48%"}
+::: {.stats .grid-2 style="display:grid"}
+::: {.stat}
+<div class="value">0.914–0.982</div>
+<div class="label">GSM8K scores (1,319 items). 82% of items are answered right by all 29 models: near the ceiling</div>
+:::
+::: {.stat}
+<div class="value">0.701–0.936</div>
+<div class="label">MMLU-Pro scores (the 1,000 questions HELM ran). 44% are answered right by all 29</div>
+:::
+:::
+
+- Run through Inspect (Inspect Evals 0.29, providers' default settings) on **every** item,
+  so each model's true score is known.
+- Two models left out: `gemini-3.1-flash-lite` and `gemini-2.5-flash` give right answers
+  in a form the scorer marks wrong (MMLU-Pro 0.35 and 0.20).
+:::
+::::
+
+::: {.source}
+Scores from the result cache, as used by the experiment (`benchmark_results`)[; hover a dot for the model]{.screen-only}.
+:::
+
+## Two histories, and one of them is out of date
+
+```{=html}
+<div class="chart" data-chart="history-strip" data-task="gsm8k" data-width="1150" data-height="150"></div>
+<div class="chart" data-chart="history-strip" data-task="mmlu_pro" data-width="1150" data-height="150"></div>
+```
+
+:::: {.grid .grid-2}
+::: {.card}
+[GSM8K: Open LLM Leaderboard v1]{.card-title}
+4,618 open-weight systems, the best at 0.88. **Every** model run here is above all of them,
+so learning from this history means extrapolating.
+:::
+::: {.card}
+[MMLU-Pro: HELM Capabilities]{.card-title}
+68 systems from 0.17 to 0.90, including frontier models of late 2025. The models run here
+sit inside that range (3 are above it).
+:::
+::::
+
+# Results
+
+## With more items: how well the estimates rank the models
+
+```{=html}
+<div class="chart" data-chart="ranking-items" data-width="1150" data-height="500"></div>
+```
+
+## How large a difference can be told apart
+
+[Share of pairs of models put in the right order]{.lede}
+
+```{=html}
+<div class="chart" data-chart="ranking-gaps" data-n="30,100" data-width="1150" data-height="500"></div>
+```
+
+## IRT anchors (tinyBenchmarks) as the seed, with an estimate
+
+[100 items, own history (the 19 other models). A seed alone, with no random part: "corrected"
+is cross-PPI here, and every interval is assumed, since it treats the anchors as if they were
+a random sample.]{.lede}
+
+```{=html}
+<div class="chart" data-chart="irt-seed-table" data-arm="own" data-n="100"></div>
+```
+
+::: {.source}
+`reports/models_run_here_own.csv` · 10 splits × 10 targets · each cell: GSM8K / MMLU-Pro · coverage of a nominal 95% interval.
+:::
+
+<!-- Everything from here to the end is the appendix. `npm run export` renders with
+     without-appendix: true, which drops it from the PDF and the single HTML file. -->
+:::::::: {.content-hidden when-meta="without-appendix"}
+
+# Appendix
+
+## The experiment: which history, and which combination of pieces?
+
+:::: {.columns}
+::: {.column width="44%"}
+::: {.stats .grid-2 style="display:grid"}
+::: {.stat}
+<div class="value">10 × 10</div>
+<div class="label">random splits of the 29 models: 10 targets each, the other 19 can be history</div>
+:::
+::: {.stat}
+<div class="value">4</div>
+<div class="label">histories: borrowed, own, mixed, mixed with a focused draw (GSM8K only)</div>
+:::
+::: {.stat}
+<div class="value">83</div>
+<div class="label">methods in each history: 4 samplers × predictors × estimators, plus seed + 50</div>
+:::
+::: {.stat}
+<div class="value">30, 100</div>
+<div class="label">items per model (80 and 150 to compare a seed + 50 random at equal totals)</div>
+:::
+:::
+
+[100 item draws per split; 20 for methods with an IRT model, a factor model or anchor
+points.]{.small .muted}
+:::
+
+::: {.column width="54%"}
+**Four measures, always reported together**, per benchmark and never pooled:
+
+- **MAE**: mean |estimate − true score|.
+- **Efficiency**: MSE of a random sample of the same size ÷ the method's MSE.
+  2 means "worth twice its items in random items".
+- **Coverage**: share of 95% intervals that contain the true score. 95% is right; more is
+  wasted width, less is a broken promise.
+- **Width**: mean width of those intervals.
+
+[Efficiency alone hides a biased method's bad intervals; coverage alone hides intervals that
+are needlessly wide.]{.small .muted}
+:::
+::::
+
+::: {.notes}
+Configs: configs/replay_models_run_here_<arm>.yaml. Run 19-20 November 2026. Every method
+reports every interval that applies.
+:::
+
+## Results at a glance: 100 items per model
+
+```{=html}
+<div class="chart" data-chart="overview" data-arm="mixed"></div>
+```
+
+[**Bold**: the most efficient row of its column. ▼ / ▲: coverage below 93% / above 97%.
+The plain means show the Wilson interval; other rows their method's main interval. [The
+buttons switch the history.]{.screen-only}]{.small .muted}
+
+::: {.source}
+`reports/models_run_here_<arm>.csv` · 10 splits × 10 targets · each row one benchmark, never pooled.
+:::
+
+## Near the ceiling the textbook interval fails; Wilson holds
+
+[The plain mean of a random sample. Each interval is computed on the same samples.]{.lede}
+
+```{=html}
+<div class="chart" data-chart="interval-coverage" data-width="1150" data-height="250"></div>
+```
+
+- GSM8K targets score 0.91–0.98: **32% of 30-item samples are all right**, so the t interval
+  has zero width and misses. It covers 68% instead of 95%.
+- **Wilson covers 95–96% in every cell**, and is wider than t only where t under-covers.
+  Exact is conservative (97–99%).
+
+::: {.takeaway}
+For right/wrong scores, Wilson should be the default interval of the plain mean. The
+corrected estimators have no equivalent yet: that is the open gap.
+:::
+
+::: {.source}
+Mixed history (the plain mean uses none) · `reports/models_run_here_mixed.csv`.
+:::
+
+## The history has to look like the target model
+
+[A random sample of 100 items plus a predictor. Same items, same targets: only the history
+changes.]{.lede}
+
+```{=html}
+<div class="chart" data-chart="history-arms" data-width="1150" data-height="290"></div>
+```
+
+:::: {.grid .grid-2}
+::: {.card}
+[GSM8K: the targets are above every old system]{.card-title}
+**4,618 older systems give nothing** (ridge 0.92). 19 recent models give 1.80. Stacking
+both dilutes that to 1.46, and drawing mostly from the top of the old ranking does not
+recover it (1.44).
+:::
+::: {.card}
+[MMLU-Pro: the old history resembles the targets]{.card-title}
+Every history works (ridge 1.80–1.96). The IRT and factor predictors need more than 19
+models (1.29 and 1.39 with the own history); the ridge does not.
+:::
+::::
+
+::: {.takeaway}
+More history is not better history: 19 recent models beat 4,618 old ones.
+:::
+
+::: {.notes}
+Intuitive, and a negative result for borrowing: downloaded leaderboards age fast. The focused
+draw is the mixed_focus arm (GSM8K only, since HELM has 68 systems). Figures are summary-file
+efficiencies at n = 100.
+:::
+
+## Correcting the predictions is cheap insurance
+
+[The same predictor (score-vector ridge) on the same 100 random items: plug the predictions
+in, or correct them with the sample.]{.lede}
+
+```{=html}
+<div class="chart" data-chart="plugin-vs-corrected" data-predictor="ridge" data-width="1150" data-height="240"></div>
+```
+
+:::: {.grid .grid-2}
+::: {.card}
+[Plug-in]{.card-title}
+From **0.27 to 2.26** depending on the history, biased by as much as −0.026, and without an
+interval. Nothing in a single run tells you which case you are in.
+:::
+::: {.card .accent}
+[Corrected]{.card-title}
+From **0.92 to 1.96**, with |bias| ≤ 0.001 and a design-based interval that covers 91–95%.
+When the history is good it keeps most of the gain; when the history is bad it costs little.
+:::
+::::
+
+## The most accurate estimates don't come with an honest interval
+
+[Every method at 100 items, mixed history: how efficient it is, against how often its
+95% interval contains the truth.]{.lede}
+
+```{=html}
+<div class="chart" data-chart="accuracy-honesty" data-arm="mixed" data-width="1150" data-height="340"></div>
+```
+
+- **A seed with an IRT estimate is the most accurate point estimate**: IRT anchors + p-IRT
+  2.67 on GSM8K, anchor points + gp-IRT 3.55 on MMLU-Pro. But its interval is assumed and
+  far too wide (100% coverage, width 0.226 against 0.132), and the gain depends on the
+  history: with the borrowed history on GSM8K, anchors + gp-IRT falls to 0.28.
+- **A random sample, corrected**, gives 1.5–2.0 at 92–95% coverage, with an interval that
+  rests on the draw.
+
+## Spending part of the budget on a seed doesn't pay
+
+[At equal totals: a seed of 30 or 100 items plus 50 random items, against the same number
+all drawn at random. Ridge, corrected, mixed history.]{.lede}
+
+```{=html}
+<div class="chart" data-chart="seed-vs-random" data-arm="mixed" data-width="1150" data-height="250"></div>
+```
+
+- **All random wins 364 of 378** equal-total comparisons, across every history, predictor
+  and estimator. 13 of the 14 exceptions are one case (anchor points, own history, GSM8K),
+  and there the interval covers only 33–83%.
+- Why: the seed is a stratum taken in full. All the variance comes from the 50 random items,
+  so efficiency ≈ 50 / total × the predictor's gain.
+
+::: {.notes}
+378 = 7 benchmark-history pairs x 3 seed samplers x 2 totals x 9 estimators (the mean, and
+4 predictors each fitted on everything observed or on the seed). Recomputed from the
+summary rows for this deck.
+:::
+
+## Reproduce
+
+```sh
+# the history experiment (one config per history; saved methods are reused on a rerun)
+uv run --no-sync python scripts/replay.py configs/replay_models_run_here_own.yaml
+uv run --no-sync python scripts/summarize_study.py reports/models_run_here_own.csv --by-task
+
+# the reports
+uv run --no-sync python scripts/build_analysis.py      # reports/analysis.html
+uv run --no-sync python scripts/build_ranking.py       # reports/ranking.html, reports/ranking_own*.csv
+
+# this deck
+cd reports/slides
+npm install              # Express, plus local copies of d3 and Observable Plot
+npm run data             # data/slides_data.js, from the summaries, the ranking files and the cache
+npm run serve            # quarto render, then http://127.0.0.1:3000/
+```
+
+[Write-ups: `docs/history_experiment_results.md`, `docs/ranking_results.md` · design:
+`docs/planned_experiments.md` · deck data built <span data-generated></span>.]{.small .muted}
+
+::::::::

@@ -1,0 +1,244 @@
+/*-- scss:defaults --*/
+
+// Colour tokens: the same validated palette as reports/analysis.html (light mode).
+$surface: #fcfcfb;
+$ink: #0b0b0b;
+$ink-2: #52514e;
+$muted: #898781;
+$grid: #e1e0d9;
+$axis: #c3c2b7;
+$wash: #f0efec;
+$accent: #2a78d6;
+
+$body-bg: $surface;
+$body-color: $ink;
+$link-color: $accent;
+$font-family-sans-serif: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+$font-family-monospace: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
+
+$presentation-font-size-root: 26px;
+$presentation-font-smaller: 0.8;
+$presentation-line-height: 1.35;
+$presentation-heading-font: $font-family-sans-serif;
+$presentation-heading-color: $ink;
+$presentation-heading-font-weight: 650;
+$presentation-heading-letter-spacing: -0.01em;
+$presentation-heading-line-height: 1.15;
+$presentation-heading-text-transform: none;
+$presentation-h1-font-size: 2em;
+$presentation-h2-font-size: 1.32em;
+$presentation-h3-font-size: 1.05em;
+$presentation-h4-font-size: 0.92em;
+$presentation-title-slide-text-align: left;
+$presentation-list-bullet-color: $muted;
+$presentation-block-margin: 12px;
+$code-color: $ink;
+$code-bg: $wash;
+
+/*-- scss:rules --*/
+
+:root {
+  --surface: #{$surface};
+  --ink: #{$ink};
+  --ink-2: #{$ink-2};
+  --muted: #{$muted};
+  --grid: #{$grid};
+  --axis: #{$axis};
+  --wash: #{$wash};
+  --border: rgba(11, 11, 11, 0.1);
+  --accent: #{$accent};
+  // history arms: fixed per arm on every slide (validated all-pairs, light surface)
+  --arm-own: #2a78d6;
+  --arm-borrowed: #eb6834;
+  --arm-mixed: #1baf7a;
+  // categorical slots in order, for series that are not histories (as reports/ranking.html)
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  // ordered sizes (ordinal ramp, one hue)
+  --size-small: #86b6ef;
+  --size-large: #1c5cab;
+  --critical: #d03b3b;
+  --good: #006300;
+}
+
+.reveal {
+  font-variant-numeric: normal;
+  .slides section { text-align: left; }
+  h2 { margin-bottom: 0.45em; }
+  p, li { color: var(--ink); }
+  ul, ol { margin-left: 1.1em; }
+  li { margin-bottom: 0.25em; }
+  strong { font-weight: 650; }
+  code { font-size: 0.85em; padding: 0.05em 0.3em; border-radius: 4px; }
+  .footer { color: var(--muted); font-size: 0.42em; }
+  .slide-number { color: var(--muted); background: transparent; font-size: 0.5em; }
+  table { font-size: 0.68em; }
+  pre code { font-size: 0.62em; line-height: 1.45; }
+  table th { font-weight: 600; color: var(--ink-2); border-bottom: 1px solid var(--axis); }
+  table td { border-bottom: 1px solid var(--grid); padding: 0.22em 0.5em; }
+  table td, table th { font-variant-numeric: tabular-nums; }
+}
+
+// ------------------------------------------------------------------ title slide
+#title-slide {
+  .title { font-size: 2.3em; margin-top: 2.2em; letter-spacing: -0.02em; }
+  .subtitle { color: var(--ink-2); font-size: 1.05em; font-weight: 400; margin-top: 0.2em; max-width: 30em; }
+  .date { color: var(--muted); font-size: 0.7em; margin-top: 2em; }
+}
+
+// ------------------------------------------------------------------ text pieces
+.lede { color: var(--ink-2); font-size: 0.88em; margin-top: -0.3em; }
+.small { font-size: 0.75em; }
+.muted { color: var(--muted); }
+.source { color: var(--muted); font-size: 0.48em; margin-top: 0.8em; }
+.takeaway {
+  border-left: 4px solid var(--accent);
+  padding: 0.35em 0.8em; margin-top: 0.6em;
+  background: var(--wash); border-radius: 0 6px 6px 0;
+  font-size: 0.8em;
+}
+// write a multi-line formula as a pandoc line block ("| ..." lines): it keeps breaks and spaces
+.formula {
+  font-family: $font-family-monospace; font-size: 0.68em;
+  background: var(--wash); border-radius: 8px; padding: 0.5em 0.9em; margin: 0.4em 0;
+  line-height: 1.6;
+  p, .line-block { margin: 0; }
+}
+.sw {
+  display: inline-block; width: 0.62em; height: 0.62em; border-radius: 50%;
+  vertical-align: 0.02em; margin-right: 0.25em;
+  &.own { background: var(--arm-own); }
+  &.borrowed { background: var(--arm-borrowed); }
+  &.mixed { background: var(--arm-mixed); }
+}
+
+// ------------------------------------------------------------------ cards and tags
+.grid { display: grid; gap: 14px; margin-top: 0.3em; }
+.grid-2 { grid-template-columns: repeat(2, 1fr); }
+.grid-3 { grid-template-columns: repeat(3, 1fr); }
+.grid-4 { grid-template-columns: repeat(4, 1fr); }
+.card {
+  background: #fff; border: 1px solid var(--border); border-radius: 10px;
+  padding: 0.55em 0.75em; font-size: 0.66em; line-height: 1.35;
+  h4 { margin: 0 0 0.35em 0; font-size: 1.12em; }
+  p { margin: 0 0 0.45em 0; }
+  .cite { color: var(--muted); font-size: 0.85em; }
+  .formula { font-size: 0.92em; padding: 0.4em 0.6em; }
+}
+.card.accent { border-top: 4px solid var(--accent); }
+// a card's heading: a span, not a markdown heading (pandoc would turn the card into a
+// <section>, which reveal.js then counts as a slide)
+.card-title { display: block; font-weight: 650; font-size: 1.12em; color: var(--ink); line-height: 1.2; }
+.column > p > .card-title { font-size: 0.95em; margin-bottom: -0.2em; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 0.4em; }
+.tag {
+  font-size: 0.82em; border-radius: 999px; padding: 0.08em 0.6em;
+  background: var(--wash); color: var(--ink-2); white-space: nowrap;
+  &.yes::before { content: "✓ "; color: var(--good); font-weight: 700; }
+  &.no::before { content: "✕ "; color: var(--critical); font-weight: 700; }
+}
+
+// ------------------------------------------------------------------ stat tiles
+.stats { display: grid; gap: 14px; }
+.stat {
+  border: 1px solid var(--border); border-radius: 10px; background: #fff;
+  padding: 0.45em 0.75em;
+  .value { font-size: 1.5em; font-weight: 650; line-height: 1.1; letter-spacing: -0.01em; }
+  .label { font-size: 0.56em; color: var(--ink-2); margin-top: 0.15em; line-height: 1.3; }
+}
+
+// ------------------------------------------------------------------ diagrams (inline SVG)
+svg.diagram {
+  width: 100%; height: auto; overflow: visible;
+  font-family: $font-family-sans-serif;
+  .box { fill: #fff; stroke: var(--axis); stroke-width: 1.2; }
+  .box.wash { fill: var(--wash); stroke: none; }
+  .box.accent { stroke: var(--accent); stroke-width: 2; }
+  .box.history { fill: #eef4fc; stroke: none; }
+  .title { font-size: 19px; font-weight: 650; fill: var(--ink); }
+  .text { font-size: 14px; fill: var(--ink-2); }
+  .mono { font-family: $font-family-monospace; font-size: 12.5px; fill: var(--ink-2); }
+  .num { font-size: 13px; font-weight: 700; fill: #fff; }
+  .numdot { fill: var(--accent); }
+  .label { font-size: 13px; fill: var(--muted); }
+  .link { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+  .link.strong { stroke: var(--ink-2); stroke-width: 2; }
+  .link.yes { stroke: var(--good); }
+  .link.no { stroke: var(--critical); }
+  .arrowhead { fill: var(--muted); }
+  .arrowhead.strong { fill: var(--ink-2); }
+  .yes-text { fill: var(--good); font-weight: 650; font-size: 13px; }
+  .no-text { fill: var(--critical); font-weight: 650; font-size: 13px; }
+}
+
+// ------------------------------------------------------------------ charts (assets/charts.js)
+.chart {
+  position: relative; margin-top: 0.2em;
+  svg { overflow: visible; }
+  figure { margin: 0; }
+  [aria-label="tip"] { font-size: 13px; }
+}
+.chart-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 1em;
+  min-height: 1.1em; margin-bottom: 0.15em;
+  .chart-legend { margin: 0; }
+}
+.chart-switch {
+  font: inherit; font-size: 0.42em; color: var(--ink-2); background: var(--wash);
+  border: 1px solid var(--border); border-radius: 999px; padding: 0.15em 0.8em; cursor: pointer;
+  flex: none;
+  &:hover { background: #e6e5e0; }
+}
+.chart-table {
+  max-height: 470px; overflow: auto; font-size: 0.85em;
+  table { width: 100%; border-collapse: collapse; }
+  td.num, th.num { text-align: right; }
+}
+.chart-legend {
+  display: flex; flex-wrap: wrap; gap: 0.9em; font-size: 0.5em; color: var(--ink-2);
+  margin: 0 0 0.2em 0;
+  .key { display: inline-flex; align-items: center; gap: 0.35em; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .dot.hollow { background: transparent !important; border: 2px solid; width: 11px; height: 11px; box-sizing: border-box; }
+  .line { width: 16px; height: 2px; display: inline-block; }
+}
+.arm-button {
+  font: inherit; font-size: 1em; color: var(--ink-2); background: #fff; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 999px; padding: 0.1em 0.8em;
+  &[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+}
+.chart-missing {
+  color: var(--critical); font-size: 0.55em; border: 1px solid var(--critical);
+  border-radius: 8px; padding: 0.6em 0.8em;
+}
+
+// generated tables (overview)
+table.results {
+  width: 100%; border-collapse: collapse; font-size: 0.62em;
+  th { text-align: right; font-weight: 600; }
+  th:first-child, td:first-child { text-align: left; }
+  tr:last-child th:nth-child(2) { text-align: left; }  // the "Interval" column
+  th.group { text-align: center; color: var(--ink); border-bottom: 1px solid var(--axis); }
+  td { text-align: right; }
+  td.interval { color: var(--muted); text-align: left; }
+  td.off { color: var(--critical); }
+  td.off::after { content: " ▲"; font-size: 0.7em; }
+  td.off.low::after { content: " ▼"; }
+  td.best { font-weight: 700; }
+  tr.sep td { border-top: 1px solid var(--axis); }
+  &.big { font-size: 0.78em; }
+  &.big td, &.big th { padding: 0.45em 0.7em; }
+}
+
+// ------------------------------------------------------------------ print (?print-pdf, npm run export)
+// a Table button, a hover or a switch does nothing on paper
+html.print-pdf .chart-switch, html.print-pdf .screen-only { display: none; }
+@media print { .chart-switch, .screen-only { display: none; } }
+
+// ------------------------------------------------------------------ placeholder slide
+.placeholder {
+  border: 2px dashed var(--axis); border-radius: 12px; padding: 1.2em 1.4em; margin-top: 0.6em;
+  color: var(--ink-2); font-size: 0.75em; background: #fff;
+  h3 { margin-top: 0; color: var(--ink); }
+}

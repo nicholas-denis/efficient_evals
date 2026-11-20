@@ -120,7 +120,7 @@ n = 100.
 | Mixed | H_old and the rest of H_new; H_new is always in any draw of history models | `configs/replay_models_run_here_mixed.yaml` |
 | Mixed, focus | the same, each draw of 300 history models taken mostly from the top of H_old's ranking; GSM8K only, since HELM has 68 systems | `configs/replay_models_run_here_mixed_focus.yaml` |
 
-**Methods** (83 in the arms with IRT, 31 in the own arm):
+**Methods** (83 in every arm):
 
 1. References: a random sample, BestRand, IRT anchors and score-vector anchor points, each
    with the plain mean and every interval (forced for all but the random sample).
@@ -148,8 +148,17 @@ models score between 0.91 and 0.98, where a random sample is already hard to bea
 of distinct models, not the number of item draws, limits how far the result generalises.
 `selected_sources` is not in it: H_old holds no system with results on both benchmarks.
 
-**Status.** Started on 2026-11-19 at 15:04, the four arms side by side. The own arm finished at
-15:40. The others resume from what is saved when their command is run again.
+**Status.** Complete. Run on 2026-11-19, 15:04 to 21:44, with one stop and restart, and
+finished on 2026-11-20 at 07:18. Every arm has all its methods: borrowed, own and mixed 83 on
+both benchmarks, mixed with focus 83 on GSM8K. The own arm first ran only 31 of the 83: the
+IRT methods (tiny, the IRT predictor, p-IRT, gp-IRT) and the factor model were left out
+because 19 history models seemed too few to fit them. That was a judgement made when the
+configs were written, not a limit of the code (an IRT fit needs at least 10 systems, and one
+on 19 takes under a minute), and it departed from the plan. The other 52 ran on 2026-11-20,
+through a reboot and a stop for low memory; the saved methods were reused each time. No
+method was skipped. Summaries: `reports/models_run_here_<arm>.csv`;
+every replication: `data/replays/models_run_here_<arm>/`. What the results say is in
+[history_experiment_results.md](history_experiment_results.md); the report below shows them in full.
 
 **Report.** One self-contained page, built from whatever results exist:
 
@@ -379,7 +388,8 @@ config: cross-fitted, it needs five selections per task, budget and replication.
 
 ## Order
 
-One experiment, four arms. The borrowed and own arms need no new IRT fit and can run first; the
-mixed arm fits an IRT model per split and benchmark; the focus arm does the same on GSM8K.
+One experiment, four arms. The borrowed arm needs no new IRT fit and can run first; the own
+and mixed arms fit an IRT model per split and benchmark (on 19 models in the own arm, about 5
+minutes each; on 87 or more in the mixed arm); the focus arm does the same on GSM8K.
 The pool is whatever has full results on both benchmarks when an arm starts, so all four arms
 should be started after the last model run has finished.

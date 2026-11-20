@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ranking the models</title>
+<style>
+/* Tokens and base styles follow scripts/analysis_template.html, so the two reports read as one. */
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface-1: #fcfcfb; --text-primary: #0b0b0b; --text-secondary: #52514e;
+  --muted: #898781; --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
+  --wash: rgba(11,11,11,0.04);
+  --seq-0: #cde2fb; --seq-1: #9ec5f4; --seq-2: #6da7ec; --seq-3: #3987e5; --seq-4: #256abf; --seq-5: #184f95; --seq-6: #0d366b;
+  --seq-ink-0: #0b0b0b; --seq-ink-1: #0b0b0b; --seq-ink-2: #0b0b0b; --seq-ink-3: #0b0b0b; --seq-ink-4: #ffffff; --seq-ink-5: #ffffff; --seq-ink-6: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface-1: #1a1a19; --text-primary: #f0efec; --text-secondary: #c3c2b7;
+    --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --wash: rgba(255,255,255,0.05);
+    --seq-0: #104281; --seq-1: #184f95; --seq-2: #1c5cab; --seq-3: #256abf; --seq-4: #3987e5; --seq-5: #6da7ec; --seq-6: #9ec5f4;
+    --seq-ink-0: #ffffff; --seq-ink-1: #ffffff; --seq-ink-2: #ffffff; --seq-ink-3: #ffffff; --seq-ink-4: #0b0b0b; --seq-ink-5: #0b0b0b; --seq-ink-6: #0b0b0b;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface-1: #1a1a19; --text-primary: #f0efec; --text-secondary: #c3c2b7;
+  --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  --wash: rgba(255,255,255,0.05);
+  --seq-0: #104281; --seq-1: #184f95; --seq-2: #1c5cab; --seq-3: #256abf; --seq-4: #3987e5; --seq-5: #6da7ec; --seq-6: #9ec5f4;
+  --seq-ink-0: #ffffff; --seq-ink-1: #ffffff; --seq-ink-2: #ffffff; --seq-ink-3: #ffffff; --seq-ink-4: #0b0b0b; --seq-ink-5: #0b0b0b; --seq-ink-6: #0b0b0b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text-primary);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px 80px; }
+h1 { font-size: 28px; line-height: 1.2; margin: 28px 0 6px; }
+h2 { font-size: 21px; margin: 44px 0 6px; padding-top: 12px; border-top: 1px solid var(--grid); }
+h3 { font-size: 16px; margin: 22px 0 6px; }
+p { margin: 8px 0; max-width: 78ch; } .lede { color: var(--text-secondary); }
+ul { margin: 6px 0; padding-left: 20px; max-width: 78ch; } li { margin: 3px 0; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
+#failure { display: none; background: #d03b3b; color: #fff; padding: 10px 16px; white-space: pre-wrap; }
+.filters { position: sticky; top: 0; z-index: 20; background: var(--page);
+  border-bottom: 1px solid var(--grid); padding: 10px 0; display: flex; flex-wrap: wrap;
+  gap: 8px 22px; align-items: center; }
+.inline { position: static; border: 0; padding: 6px 0; }
+.control { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); flex-wrap: wrap; }
+.control { max-width: 100%; } .control select { flex: 1 1 auto; min-width: 0; width: 26em; max-width: 100%; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  background: var(--surface-1); }
+.seg button { font: inherit; font-size: 13px; padding: 5px 11px; border: 0; background: transparent;
+  color: var(--text-secondary); cursor: pointer; border-right: 1px solid var(--border); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); }
+.seg button:focus-visible, th button:focus-visible, select:focus-visible { outline: 2px solid var(--series-1); outline-offset: -2px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; margin: 14px 0; }
+.card > h3 { margin-top: 0; } .caption { color: var(--text-secondary); font-size: 13.5px; max-width: 90ch; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 14px 0; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.tile .value { font-size: 24px; font-weight: 600; } .tile .label { color: var(--text-secondary); font-size: 13px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 14px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--text-secondary); margin: 4px 0 2px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.key.line { width: 14px; height: 3px; border-radius: 2px; }
+.key.ring { background: transparent !important; border: 2px solid var(--text-primary); }
+.key.hollow { background: transparent !important; border: 2px solid var(--text-secondary); }
+svg { display: block; max-width: 100%; } svg text { font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--text-secondary); }
+svg .tick { fill: var(--muted); font-variant-numeric: tabular-nums; } svg .group { fill: var(--text-primary); font-weight: 600; }
+svg .rowlabel { fill: var(--text-primary); } svg .paneltitle { fill: var(--text-primary); font-weight: 600; font-size: 13px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13px; width: 100%; }
+th, td { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child, th.text, td.text { text-align: left; }
+th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
+th button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+tr.grouphead td { font-weight: 600; background: var(--wash); text-align: left; }
+table.heat td.cell { text-align: center; min-width: 54px; border: 2px solid var(--surface-1); }
+table.heat th { white-space: normal; vertical-align: bottom; font-size: 12px; min-width: 70px; text-align: center; }
+details { margin-top: 8px; } summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+.tip { position: fixed; z-index: 50; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12.5px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.18); max-width: 360px; }
+.tip .title { color: var(--text-secondary); margin-bottom: 4px; }
+.tip .line { display: flex; gap: 8px; align-items: baseline; } .tip .line b { font-variant-numeric: tabular-nums; }
+.tip .stroke { width: 12px; height: 3px; border-radius: 2px; display: inline-block; flex: none; align-self: center; }
+input[type="search"], select { font: inherit; font-size: 13px; padding: 5px 8px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); max-width: 100%; }
+.small { font-size: 13px; color: var(--text-secondary); }
+.scale { display: flex; align-items: center; gap: 0; font-size: 12px; color: var(--text-secondary); margin: 6px 0; flex-wrap: wrap; }
+.scale i { display: inline-block; width: 28px; height: 10px; }
+.scale span { margin: 0 8px; }
+@media (max-width: 520px) { .grid2 { grid-template-columns: 1fr; } .control select { width: 100%; } }
+</style>
+</head>
+<body>
+<div id="failure"></div>
+<div class="wrap">
+  <h1>Ranking the models</h1>
+  <p class="lede" id="subtitle"></p>
+
+  <div class="filters" id="filters"></div>
+
+  <section id="intro">
+    <h2>1. What this measures</h2>
+    <div id="intro-text"></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="card"><h3>The measures</h3>
+      <ul>
+        <li><b>Kendall's tau-b</b>: over the 45 pairs of the 10 models in a split, (pairs in the right order − pairs in the wrong order), scaled so that 1 is the true order, 0 is no better than chance and −1 the reverse. Ties count as neither.</li>
+        <li><b>Kendall's tau, near-ties dropped</b> (the default on this page): over the pairs at least <span class="near"></span> apart in true score only, 2 × (share of them in the right order) − 1, a tie in the estimates counting as half right, as if broken by a coin. Pairs closer than that are close to a coin toss for every method. Tau-b instead leaves tied estimates out of its count, which flatters the plain mean: its estimates are whole numbers of right answers, so two strong models often tie (on GSM8K, 44% of pairs at 30 items and 19% at 100). Whoever uses a ranking has to break those ties.</li>
+        <li><b>Spearman's rho</b>: the correlation of the estimated and true ranks.</li>
+        <li><b>True best ranked first</b>, <b>top 3</b>: whether the model ranked first is a true best; the share of the true top 3 found in the estimated top 3. Ties are broken at random.</li>
+        <li><b>Regret</b>: the true score of the true best minus that of the model ranked first, in score units (0.01 is one point). What picking the winner from the estimates costs.</li>
+        <li><b>Rank shift</b>: |estimated rank − true rank| of a model; the mean over the 10, and the largest.</li>
+        <li><b>Gap told apart 90% of the time</b>: the true difference in score that the method puts in the right order 90% of the time, from P(right order) = Φ(gap / s) fitted to every pair. Smaller is better.</li>
+        <li><b>Ranking efficiency</b>: the number of items whose plain mean (a random sample) gives the same tau without near-ties, divided by the items the method used. The random samples were run at 30, 80, 100 and 150 items, so a method that ranks better than 150 random items, or worse than 30, gets only a bound.</li>
+        <li><b>Efficiency for a difference</b>: the mean squared error of the difference between two models' estimates, for the plain mean of a random sample of the same size, divided by the method's. It measures how well differences are estimated, which is not the same as ordering them: a method that stretches every difference by the same factor keeps the order but scores badly here.</li>
+      </ul>
+      <p class="caption">Each measure is computed in each replication of each split, averaged over the replications, then over the 10 splits. Intervals are 95% intervals from resampling the 10 splits; they describe these 29 models, not other models.</p>
+    </div>
+  </section>
+
+  <section id="sec-forest">
+    <h2>2. Every method, at the same number of items</h2>
+    <p class="lede">One row per method that used the number of items chosen at the top. The vertical line is the plain mean of a random sample of the same size.</p>
+    <div class="filters inline" id="forest-controls"></div>
+    <div class="card"><h3 id="forest-title"></h3><div id="forest"></div><div id="forest-table"></div>
+      <p class="caption" id="forest-caption"></p></div>
+  </section>
+
+  <section id="sec-items">
+    <h2>3. With more items</h2>
+    <p class="lede">The measure chosen in section 2 against the number of items used, for the methods chosen at the top. A seed alone exists at 30 and 100 items, a seed plus 50 random items at 80 and 150.</p>
+    <div class="card"><div id="items-legend"></div><div class="grid2" id="items"></div><div id="items-table"></div></div>
+  </section>
+
+  <section id="sec-gaps">
+    <h2>4. How large a difference can be told apart</h2>
+    <p class="lede">The share of pairs of models put in the right order, by how far apart they truly are. 50% is a coin toss. Pairs with exactly the same true score are left out.</p>
+    <div class="card"><div id="gaps-legend"></div><div class="grid2" id="gaps"></div><div id="gaps-table"></div>
+      <p class="caption" id="gaps-caption"></p></div>
+  </section>
+
+  <section id="sec-scatter">
+    <h2>5. An accurate score is not an accurate ranking</h2>
+    <p class="lede">Each dot is one method at the number of items chosen at the top. Across: its efficiency for estimating a model's score, from the main analysis. Up: how much better it ranks than the plain mean of a random sample of the same size (Kendall's tau, near-ties dropped).</p>
+    <div class="card"><div id="scatter-legend"></div><div class="grid2" id="scatter"></div>
+      <p class="caption">Right of the vertical line: a more accurate score than a random sample. Above the horizontal line: a better ranking. Hover over a dot for the method.</p></div>
+  </section>
+
+  <section id="sec-models">
+    <h2>6. Which models get misplaced</h2>
+    <p class="lede">Mean |estimated rank − true rank| of each model, over the splits it is a target in and their replications, for the benchmark and number of items chosen at the top. Rows are sorted by true score.</p>
+    <div class="filters inline" id="heat-controls"></div>
+    <div class="card"><div id="heat-scale"></div><div class="scroll" id="heat"></div>
+      <p class="caption">A model's rank is among the 10 targets of a split, so it depends on which other models share the split. Darker is further from the true rank.</p></div>
+    <div class="filters inline" id="split-controls"></div>
+    <div class="card"><h3 id="split-title"></h3><div id="split-legend"></div><div id="split"></div><div id="split-table"></div></div>
+  </section>
+
+  <section id="sec-table">
+    <h2>7. Every method, every measure</h2>
+    <p class="lede">Click a column heading to sort; click again to reverse.</p>
+    <div class="filters inline" id="table-controls"></div>
+    <div class="card"><div class="small" id="table-count"></div>
+      <div class="scroll" style="max-height:640px;overflow-y:auto"><table id="table"></table></div></div>
+  </section>
+
+  <section id="notes">
+    <h2>8. Limits</h2>
+    <ul>
+      <li>Each ranking is of 10 models, scored on the same items; there is no ranking of all 29 at once. The averages rest on 10 splits of one pool of 29 models.</li>
+      <li>Random-sample methods have 100 replications per split; the IRT, factor-model and anchor methods 20.</li>
+      <li>The true ranking is by the score on the full benchmark (1,319 or 1,000 items). Differences smaller than <span class="near"></span> are within a few questions and are not treated as meaningful.</li>
+      <li>The ranking efficiency is bounded by the random samples that were run (30 to 150 items).</li>
+      <li>History: the 19 other models run here (the own arm of the history experiment).</li>
+    </ul>
+    <p class="small" id="footer"></p>
+  </section>
+</div>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+window.onerror = function (message, source, line) {
+  var box = document.getElementById('failure');
+  box.style.display = 'block';
+  box.textContent = 'The page failed to build: ' + message + ' (line ' + line + ')';
+};
+const DATA = /*__DATA__*/null;
+
+// ---------------------------------------------------------------- helpers
+const $ = (id) => document.getElementById(id);
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) node.append(kid);
+  return node;
+}
+function s(tag, attrs, ...kids) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'text') node.textContent = v; else if (v !== null && v !== undefined) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid) node.append(kid);
+  return node;
+}
+const has = (x) => x !== null && x !== undefined && !Number.isNaN(x);
+const f2 = (x) => has(x) ? x.toFixed(2) : '–';
+const f3 = (x) => has(x) ? x.toFixed(3) : '–';
+const f4 = (x) => has(x) ? x.toFixed(4) : '–';
+const pct = (x) => has(x) ? Math.round(100 * x) + '%' : '–';
+const signed = (x, d) => has(x) ? (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(d || 3) : '–';
+const BENCH = Object.fromEntries(DATA.benchmarks.map((b) => [b.key, b.label]));
+const SELECTORS = DATA.selectors, PREDICTORS = DATA.predictors;
+const ITEMS = [...new Set(DATA.rows.map((r) => r.n_used))].sort((a, b) => a - b);
+const COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)'];
+const REF_COLOR = 'var(--text-secondary)';
+const REF = DATA.reference;
+for (const el of document.querySelectorAll('.near')) el.textContent = String(DATA.near);
+
+function describe(name) {
+  const m = DATA.methods[name];
+  if (!m) return name;
+  return m.predictor === 'none' ? 'Mean' : PREDICTORS[m.predictor] + ': ' + m.how;
+}
+function fullName(name) {
+  const m = DATA.methods[name];
+  if (!m) return name;
+  return SELECTORS[m.selector] + (m.extra ? ' + 50 random' : '') + ' · ' + describe(name);
+}
+const ROW = new Map(DATA.rows.map((r) => [r.task + '|' + r.method + '|' + r.n_used, r]));
+const row = (task, method, used) => ROW.get(task + '|' + method + '|' + used);
+const methodsOf = (name) => DATA.rows.filter((r) => r.method === name);
+
+// Group of a method for the scatter: how its items are chosen (three groups, the cap for a scatter).
+const GROUPS = [
+  {label: 'Random sample or BestRand', test: (m) => m.selector === 'srs' || m.selector === 'bestrand'},
+  {label: 'IRT anchors (tinyBenchmarks)', test: (m) => m.selector === 'tiny'},
+  {label: 'Anchor points (score vectors)', test: (m) => m.selector === 'anchors'},
+];
+const groupOf = (name) => GROUPS.findIndex((g) => g.test(DATA.methods[name]));
+
+const MEASURES = {
+  tau_far: {label: "Kendall's tau, near-ties dropped", better: 1, fmt: f3, ci: true},
+  tau_b: {label: "Kendall's tau-b", better: 1, fmt: f3, ci: true},
+  spearman: {label: "Spearman's rho", better: 1, fmt: f3, ci: true},
+  top1: {label: 'True best ranked first', better: 1, fmt: pct, ci: true, axisFmt: (v) => Math.round(v * 100) + '%'},
+  top3: {label: 'Share of the true top 3 in the top 3', better: 1, fmt: pct, ci: true, axisFmt: (v) => Math.round(v * 100) + '%'},
+  regret: {label: 'Regret (score lost by picking the model ranked first)', better: -1, fmt: f4, ci: true, zero: true},
+  shift_mean: {label: 'Mean rank shift', better: -1, fmt: f2, ci: true, zero: true},
+  shift_worst: {label: 'Worst rank shift (of the 10)', better: -1, fmt: f2, ci: true, zero: true},
+  gap90: {label: 'Gap told apart 90% of the time (score units)', better: -1, fmt: f3, ci: false, zero: true},
+  rank_efficiency: {label: 'Ranking efficiency (log scale)', better: 1, fmt: f2, ci: true, log: true, ref: 1},
+  diff_efficiency: {label: 'Efficiency for a difference (log scale)', better: 1, fmt: f2, ci: true, log: true, ref: 1},
+};
+// Ranking efficiency is bounded where a random sample of 30 to 150 items does not reach the method's tau.
+function value(r, key) {
+  if (key !== 'rank_efficiency') return {x: r[key], lo: r[key + '_lo'], hi: r[key + '_hi'], text: MEASURES[key].fmt(r[key])};
+  if (has(r.rank_efficiency)) return {x: r.rank_efficiency, lo: r.equiv_n_lo / r.n_used, hi: r.equiv_n_hi / r.n_used,
+    text: f2(r.rank_efficiency) + ' (' + Math.round(r.equiv_n) + ' items)'};
+  const bound = Number(r.equiv_flag.slice(1));
+  return {x: bound / r.n_used, hollow: true, text: (r.equiv_flag[0] === '>' ? 'at least ' : 'at most ') + f2(bound / r.n_used) + ' (' + r.equiv_flag + ' items)'};
+}
+
+const state = {
+  task: DATA.benchmarks[0].key, items: ITEMS.includes(100) ? 100 : ITEMS[0], measure: 'tau_far',
+  compare: ['srs-ridge', 'tiny-gp-irt', 'anchors'].filter((m) => DATA.methods[m]),
+  heatSelector: 'srs', split: 0, splitMethod: 0,
+  tableScope: 'selected', tableSelector: 'all', tableText: '', sort: 'tau_far', dir: -1,
+};
+while (state.compare.length < 3) state.compare.push(Object.keys(DATA.methods)[state.compare.length]);
+
+// ---------------------------------------------------------------- tooltip and controls
+const tip = $('tip');
+function showTip(event, title, lines) {
+  tip.replaceChildren(h('div', {class: 'title', text: title}));
+  for (const line of lines) {
+    const one = h('div', {class: 'line'});
+    if (line.color) one.append(h('span', {class: 'stroke', style: 'background:' + line.color}));
+    one.append(h('b', {text: line.value}), h('span', {text: line.label}));
+    tip.append(one);
+  }
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  let x = event.clientX + 14, y = event.clientY + 14;
+  if (x + box.width > window.innerWidth - 8) x = event.clientX - box.width - 14;
+  if (y + box.height > window.innerHeight - 8) y = event.clientY - box.height - 14;
+  tip.style.left = Math.max(8, x) + 'px'; tip.style.top = Math.max(8, y) + 'px';
+}
+const hideTip = () => { tip.hidden = true; };
+function hover(node, title, lines) {
+  node.addEventListener('pointermove', (event) => showTip(event, title, lines));
+  node.addEventListener('pointerleave', hideTip);
+  node.setAttribute('tabindex', '0');
+  node.addEventListener('focus', () => { const b = node.getBoundingClientRect(); showTip({clientX: b.right, clientY: b.top}, title, lines); });
+  node.addEventListener('blur', hideTip);
+}
+function segmented(label, options, current, choose) {
+  const seg = h('div', {class: 'seg', role: 'group', 'aria-label': label});
+  for (const [v, text] of options) {
+    seg.append(h('button', {type: 'button', 'aria-pressed': String(String(v) === String(current)), text, onclick: () => choose(v)}));
+  }
+  return h('div', {class: 'control'}, h('span', {text: label}), seg);
+}
+function methodSelect(label, current, choose, color) {
+  const select = h('select', {'aria-label': label, onchange: (e) => choose(e.target.value)});
+  for (const [key, sel] of Object.entries(SELECTORS)) {
+    const group = h('optgroup', {label: sel});
+    for (const name of Object.keys(DATA.methods).filter((m) => DATA.methods[m].selector === key).sort((a, b) => fullName(a).localeCompare(fullName(b)))) {
+      group.append(h('option', {value: name, text: fullName(name), selected: name === current ? '' : null}));
+    }
+    select.append(group);
+  }
+  return h('div', {class: 'control'}, color ? h('i', {class: 'key line', style: 'background:' + color}) : null, h('span', {text: label}), select);
+}
+function legend(host, items) {
+  host.replaceChildren(h('div', {class: 'legend'}, items.map((it) =>
+    h('span', {}, h('i', {class: 'key ' + (it.kind || ''), style: it.color ? 'background:' + it.color : ''}), it.label))));
+}
+function tableOf(host, head, body, open) {
+  const table = h('table');
+  table.append(h('tr', {}, head.map((c, i) => h('th', {class: i === 0 ? 'text' : '', text: c}))));
+  for (const r of body) {
+    if (r.group) { table.append(h('tr', {class: 'grouphead'}, h('td', {colspan: head.length, text: r.group}))); continue; }
+    table.append(h('tr', {}, r.map((c, i) => h('td', {class: i === 0 ? 'text' : '', text: c}))));
+  }
+  host.replaceChildren(h('details', open ? {open: ''} : {}, h('summary', {text: 'Table'}), h('div', {class: 'scroll'}, table)));
+}
+const widthOf = (host, fallback) => Math.max(300, Math.floor(host.getBoundingClientRect().width) || fallback);
+// Side-by-side panels: make every cell first, so each is measured at its final width.
+function panelCells(host, count) {
+  const cells = Array.from({length: count}, () => h('div'));
+  host.append(...cells);
+  return cells;
+}
+
+// ---------------------------------------------------------------- scales
+function niceTicks(min, max, count) {
+  const span = max - min || 1, raw = span / Math.max(1, count);
+  const power = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((v) => v >= raw) || 10 * power;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) ticks.push(Math.round(v / step) * step);
+  return ticks;
+}
+function linear(lo, hi, a, b, opts) {
+  opts = opts || {};
+  if (opts.zero) lo = Math.min(lo, 0);
+  const pad = (hi - lo || 0.01) * 0.08;
+  lo = opts.zero ? lo : lo - pad; hi = hi + pad;
+  if (opts.max !== undefined) hi = Math.min(hi, opts.max);
+  return {x: (v) => a + (v - lo) / (hi - lo) * (b - a), ticks: niceTicks(lo, hi, opts.count || 5).filter((t) => t >= lo - 1e-12 && t <= hi + 1e-12),
+    label: opts.fmt || ((v) => String(+v.toFixed(4)))};
+}
+function logScale(lo, hi, a, b) {
+  lo = Math.max(lo, 0.002); hi = Math.max(hi, lo * 1.5);
+  const l = Math.log2(lo) - 0.15, u = Math.log2(hi) + 0.15;
+  let ticks = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 0.67, 1, 1.5, 2, 3, 4, 6, 8, 16].filter((v) => Math.log2(v) >= l && Math.log2(v) <= u);
+  if (ticks.length > 7) ticks = ticks.filter((v) => [0.002, 0.01, 0.05, 0.25, 1, 4, 16].includes(v) || (ticks.length <= 11 && [0.02, 0.1, 0.5, 2, 8].includes(v)));
+  return {x: (v) => a + (Math.log2(Math.max(v, 0.002)) - l) / (u - l) * (b - a), ticks, label: (v) => String(v)};
+}
+// A model's short name: the last part of its id, unless two models of the pool share it.
+const SHORT = (() => {
+  const all = [...new Set(Object.values(DATA.slots).flatMap((one) => one.names))];
+  const last = (name) => name.split('/').pop();
+  const count = {};
+  for (const name of all) count[last(name)] = (count[last(name)] || 0) + 1;
+  return (name) => (count[last(name)] > 1 ? name : last(name));
+})();
+function axisFor(values, m, a, b) {
+  const lo = Math.min(...values), hi = Math.max(...values);
+  if (m.log) return logScale(Math.min(lo, m.ref || lo), Math.max(hi, m.ref || hi), a, b);
+  return linear(lo, hi, a, b, {zero: m.zero, fmt: m.axisFmt, max: m.axisFmt ? 1 : undefined});
+}
+
+// ---------------------------------------------------------------- 1. intro and filters
+function renderFilters() {
+  $('filters').replaceChildren(
+    segmented('Benchmark', DATA.benchmarks.map((b) => [b.key, b.label]), state.task, (v) => { state.task = v; renderAll(); }),
+    segmented('Items used', ITEMS.map((n) => [n, String(n)]), state.items, (v) => { state.items = Number(v); renderAll(); }),
+    ...state.compare.map((name, i) => methodSelect('Compare ' + (i + 1), name, (v) => { state.compare[i] = v; renderAll(); }, COLORS[i])));
+}
+function renderIntro() {
+  const facts = DATA.facts[state.task];
+  $('subtitle').textContent = 'The ' + DATA.arm + ' arm of the history experiment: for each method, how well its estimates put the target models in their true order. Built ' + DATA.generated + '.';
+  $('intro-text').replaceChildren(
+    h('p', {text: 'The pool is ' + facts.models + ' models run here. In each of ' + facts.splits + ' splits, 10 of them are the targets and the other 19 are the history. In every replication the 10 targets are scored on the same items, as a batch of new models would be, so each replication gives one estimated ranking of 10 models. Their scores on the full benchmark give the true ranking.'}),
+    h('p', {text: 'Ranking needs only point estimates, so every method is here, including the plug-ins and p-IRT, which have no design-based interval.'}));
+  const ref = row(state.task, REF, state.items);
+  const tiles = [
+    [String(facts.pairs), 'pairs of models compared, ' + BENCH[state.task]],
+    [pct(facts.near), 'of them closer than ' + DATA.near + ' in true score'],
+    [f3(facts.low) + '–' + f3(facts.high), 'range of the true scores'],
+    [ref ? f3(ref.tau_far) : '–', "Kendall's tau (near-ties dropped) of a random sample's mean, " + state.items + ' items'],
+    [ref ? pct(ref.top1) : '–', 'how often that ranks the true best first'],
+  ];
+  $('tiles').replaceChildren(...tiles.map(([v, l]) => h('div', {class: 'tile'}, h('div', {class: 'value', text: v}), h('div', {class: 'label', text: l}))));
+  $('footer').textContent = 'Built ' + DATA.generated + ' by scripts/build_ranking.py from data/replays/models_run_here_' + DATA.arm + '/. Numbers: reports/ranking_' + DATA.arm + '.csv, reports/ranking_' + DATA.arm + '_gaps.csv, reports/ranking_' + DATA.arm + '_models.csv.';
+}
+
+// ---------------------------------------------------------------- 2. forest plot
+function renderForest() {
+  $('forest-controls').replaceChildren(segmented('Measure', Object.entries(MEASURES).map(([k, m]) => [k, m.label.replace(' (log scale)', '').replace(' (score units)', '').replace(' (score lost by picking the model ranked first)', '').replace(' (of the 10)', '')]), state.measure, (v) => { state.measure = v; renderForest(); renderItems(); }));
+  const m = MEASURES[state.measure];
+  const list = DATA.rows.filter((r) => r.task === state.task && r.n_used === state.items);
+  const ref = row(state.task, REF, state.items);
+  $('forest-title').textContent = m.label.replace(' (log scale)', '') + ' · ' + BENCH[state.task] + ' · ' + state.items + ' items';
+  const groups = Object.keys(SELECTORS).map((sel) => {
+    const mine = list.filter((r) => DATA.methods[r.method].selector === sel).map((r) => ({r, v: value(r, state.measure)})).filter((p) => has(p.v.x));
+    mine.sort((a, b) => m.better * (b.v.x - a.v.x));
+    return {title: SELECTORS[sel], rows: mine};
+  }).filter((g) => g.rows.length);
+  const host = $('forest'); host.replaceChildren();
+  if (!groups.length) { host.append(h('p', {class: 'caption', text: 'No method used this number of items.'})); return; }
+  const all = groups.flatMap((g) => g.rows.flatMap((p) => [p.v.x, has(p.v.lo) ? p.v.lo : p.v.x, has(p.v.hi) ? p.v.hi : p.v.x]));
+  const refValue = ref ? value(ref, state.measure).x : undefined;
+  if (has(refValue)) all.push(refValue);
+  const width = widthOf(host, 900);
+  const longName = (name) => fullName(name).split(' · ').slice(1).join(' · ') + (DATA.methods[name].extra ? ' (+ 50)' : '');
+  const shortName = (name) => longName(name).replace('Score-vector regression', 'Ridge').replace('Difficulty curve', 'Curve').replace('Factor model', 'Factor');
+  const widest = (f) => Math.max(...groups.flatMap((g) => g.rows.map((p) => f(p.r.method).length))) * 6.3 + 12;
+  const rowName = widest(longName) <= width * 0.48 ? longName : shortName;  // narrow screens: short predictor names
+  const labelWidth = Math.min(Math.max(120, widest(rowName)), width * 0.48);
+  const left = labelWidth + 10, right = width - 18, rowH = 22, headH = 24;
+  let height = 8;
+  for (const g of groups) height += headH + g.rows.length * rowH + 6;
+  const bottom = height; height += 40;
+  const scale = axisFor(all, m, left, right);
+  const svg = s('svg', {width, height, viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': m.label});
+  for (const t of scale.ticks) {
+    svg.append(s('line', {x1: scale.x(t), x2: scale.x(t), y1: 4, y2: bottom, stroke: 'var(--grid)', 'stroke-width': 1}));
+    svg.append(s('text', {x: scale.x(t), y: bottom + 15, 'text-anchor': 'middle', class: 'tick', text: scale.label(t)}));
+  }
+  if (has(refValue)) {
+    svg.append(s('line', {x1: scale.x(refValue), x2: scale.x(refValue), y1: 4, y2: bottom, stroke: REF_COLOR, 'stroke-width': 1.5}));
+  }
+  svg.append(s('text', {x: (left + right) / 2, y: bottom + 33, 'text-anchor': 'middle', text: m.label}));
+  let y = 8;
+  for (const g of groups) {
+    svg.append(s('text', {x: 0, y: y + 16, class: 'group', text: g.title})); y += headH;
+    for (const p of g.rows) {
+      const mid = y + rowH / 2, name = rowName(p.r.method);
+      const wash = s('rect', {x: 0, y, width, height: rowH, fill: 'transparent'});
+      svg.append(wash, s('text', {x: labelWidth, y: mid + 4, 'text-anchor': 'end', class: 'rowlabel', text: name}));
+      const color = p.r.method === REF ? REF_COLOR : 'var(--series-1)';
+      if (has(p.v.lo) && has(p.v.hi)) svg.append(s('line', {x1: scale.x(p.v.lo), x2: scale.x(p.v.hi), y1: mid, y2: mid, stroke: color, 'stroke-width': 2, 'stroke-linecap': 'round', opacity: 0.5}));
+      svg.append(s('circle', {cx: scale.x(p.v.x), cy: mid, r: 6.5, fill: 'var(--surface-1)'}));
+      svg.append(s('circle', {cx: scale.x(p.v.x), cy: mid, r: p.v.hollow ? 3.5 : 4.5, fill: p.v.hollow ? 'var(--surface-1)' : color, stroke: color, 'stroke-width': p.v.hollow ? 2 : 0}));
+      const band = s('rect', {x: 0, y, width, height: rowH, fill: 'transparent'});
+      const lines = [{value: p.v.text, label: m.label.replace(' (log scale)', '')}];
+      if (has(p.v.lo) && !p.v.hollow) lines.push({value: m.fmt(p.v.lo) + ' to ' + m.fmt(p.v.hi), label: '95% interval'});
+      lines.push({value: f3(p.r.tau_far), label: "Kendall's tau, near-ties dropped"}, {value: pct(p.r.top1), label: 'true best ranked first'},
+        {value: has(p.r.score_efficiency) ? f2(p.r.score_efficiency) : '–', label: 'efficiency for the score'});
+      hover(band, fullName(p.r.method), lines);
+      band.addEventListener('pointermove', () => wash.setAttribute('fill', 'var(--wash)'));
+      band.addEventListener('pointerleave', () => wash.setAttribute('fill', 'transparent'));
+      svg.append(band);
+      y += rowH;
+    }
+    y += 6;
+  }
+  host.append(svg);
+  const body = [];
+  for (const g of groups) {
+    body.push({group: g.title});
+    for (const p of g.rows) body.push([fullName(p.r.method).split(' · ').slice(1).join(' · ') + (DATA.methods[p.r.method].extra ? ' (+ 50)' : ''), p.v.text, has(p.v.lo) && !p.v.hollow ? m.fmt(p.v.lo) + ' to ' + m.fmt(p.v.hi) : '–', p.r.estimator || '–']);
+  }
+  tableOf($('forest-table'), ['Method', m.label.replace(' (log scale)', ''), '95% interval', 'Estimator used'], body);
+  $('forest-caption').textContent = (has(refValue) ? 'Vertical line: the plain mean of a random sample of ' + state.items + ' items (' + m.fmt(refValue) + '). ' : '')
+    + 'Whiskers: 95% intervals from resampling the 10 splits. ' + (m.better > 0 ? 'Higher is better.' : 'Lower is better.')
+    + (state.measure === 'rank_efficiency' ? ' A hollow dot is a bound: the method ranks better than a random sample of 150 items, or worse than one of 30.' : '')
+    + (state.measure === 'gap90' ? ' No interval: one value fitted to all pairs.' : '');
+}
+
+// ---------------------------------------------------------------- xy chart (lines with whiskers)
+// spec: {title, xs: [values], xLabels, yLabel, yFmt, domain: [lo, hi], refY, series: [{label, color, points: [{i, y, lo, hi, lines}] }]}
+function xyChart(host, spec) {
+  const width = widthOf(host, 520), height = 290, left = 52, right = width - 14, top = 26, bottom = height - 54;
+  const svg = s('svg', {width, height, viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': spec.title + ': ' + spec.yLabel});
+  const xAt = (i) => spec.categorical ? left + (i + 0.5) / spec.xs.length * (right - left)
+    : left + (Math.log(spec.xs[i]) - Math.log(spec.xs[0] * 0.85)) / (Math.log(spec.xs[spec.xs.length - 1] * 1.12) - Math.log(spec.xs[0] * 0.85)) * (right - left);
+  const ys = linear(spec.domain[0], spec.domain[1], bottom, top, {fmt: spec.yFmt, max: spec.yMax});
+  svg.append(s('text', {x: left, y: 14, class: 'paneltitle', text: spec.title}));
+  for (const t of ys.ticks) {
+    svg.append(s('line', {x1: left, x2: right, y1: ys.x(t), y2: ys.x(t), stroke: 'var(--grid)', 'stroke-width': 1}));
+    svg.append(s('text', {x: left - 6, y: ys.x(t) + 4, 'text-anchor': 'end', class: 'tick', text: ys.label(t)}));
+  }
+  if (has(spec.refY)) svg.append(s('line', {x1: left, x2: right, y1: ys.x(spec.refY), y2: ys.x(spec.refY), stroke: 'var(--axis)', 'stroke-width': 1.5}));
+  const slot = (right - left) / spec.xs.length, narrow = spec.categorical && slot < 90;
+  const labels = narrow && spec.xLabelsShort ? spec.xLabelsShort : spec.xLabels;
+  spec.xs.forEach((x, i) => svg.append(s('text', {x: xAt(i), y: bottom + 16 + (narrow && slot < 64 && i % 2 ? 12 : 0), 'text-anchor': 'middle', class: 'tick', text: labels ? labels[i] : String(x)})));
+  svg.append(s('text', {x: (left + right) / 2, y: bottom + 46, 'text-anchor': 'middle', text: spec.xTitle}));
+  const offset = (k) => spec.categorical ? (k - (spec.series.length - 1) / 2) * 5 : 0;
+  spec.series.forEach((one, k) => {
+    const pts = one.points.filter((p) => has(p.y)).sort((a, b) => a.i - b.i);
+    if (pts.length > 1) svg.append(s('polyline', {points: pts.map((p) => (xAt(p.i) + offset(k)) + ',' + ys.x(p.y)).join(' '), fill: 'none', stroke: one.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}));
+    for (const p of pts) {
+      const cx = xAt(p.i) + offset(k);
+      if (has(p.lo) && has(p.hi)) svg.append(s('line', {x1: cx, x2: cx, y1: ys.x(p.lo), y2: ys.x(p.hi), stroke: one.color, 'stroke-width': 1.5, opacity: 0.5, 'stroke-linecap': 'round'}));
+      svg.append(s('circle', {cx, cy: ys.x(p.y), r: 6.5, fill: 'var(--surface-1)'}));
+      svg.append(s('circle', {cx, cy: ys.x(p.y), r: 4.5, fill: one.color}));
+      const hit = s('circle', {cx, cy: ys.x(p.y), r: 11, fill: 'transparent'});
+      hover(hit, one.label, p.lines);
+      svg.append(hit);
+    }
+  });
+  host.append(h('div', {}, svg));
+}
+function seriesFor() {
+  const items = [{name: REF, label: fullName(REF) + ' (reference)', color: REF_COLOR}];
+  state.compare.forEach((name, i) => items.push({name, label: fullName(name), color: COLORS[i]}));
+  return items;
+}
+
+// ---------------------------------------------------------------- 3. against the number of items
+function renderItems() {
+  const m = MEASURES[state.measure], series = seriesFor();
+  legend($('items-legend'), series.map((one) => ({label: one.label, color: one.color, kind: 'line'})));
+  const host = $('items'); host.replaceChildren();
+  const values = [];
+  const panels = DATA.benchmarks.map((b) => {
+    const built = series.map((one) => ({label: one.label, color: one.color, points: methodsOf(one.name).filter((r) => r.task === b.key).map((r) => {
+      const v = value(r, state.measure);
+      if (has(v.x)) values.push(v.x, has(v.lo) ? v.lo : v.x, has(v.hi) ? v.hi : v.x);
+      return {i: ITEMS.indexOf(r.n_used), y: v.x, lo: v.hollow ? null : v.lo, hi: v.hollow ? null : v.hi,
+        lines: [{value: v.text, label: m.label.replace(' (log scale)', '')}, {value: String(r.n_used), label: 'items used'}]};
+    })}));
+    return {b, built};
+  });
+  if (!values.length) { host.append(h('p', {class: 'caption', text: 'Nothing to draw.'})); return; }
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const cells = panelCells(host, panels.length);
+  for (const [k, {b, built}] of panels.entries()) {
+    const cell = cells[k];
+    xyChart(cell, {title: b.label, xs: ITEMS, xTitle: 'Items used', yLabel: m.label, yFmt: m.axisFmt, domain: [m.zero ? Math.min(0, lo) : lo, hi], refY: m.log ? 1 : null, series: built});
+  }
+  const body = [];
+  for (const {b, built} of panels) {
+    body.push({group: b.label});
+    for (const one of built) body.push([one.label, ...ITEMS.map((n) => { const p = one.points.find((q) => q.i === ITEMS.indexOf(n)); return p ? p.lines[0].value : '–'; })]);
+  }
+  tableOf($('items-table'), ['Method', ...ITEMS.map((n) => n + ' items')], body);
+}
+
+// ---------------------------------------------------------------- 4. by true gap
+function renderGaps() {
+  const series = seriesFor();
+  legend($('gaps-legend'), series.map((one) => ({label: one.label, color: one.color, kind: 'line'})));
+  const host = $('gaps'); host.replaceChildren();
+  const missing = [];
+  const body = [];
+  const cells = panelCells(host, DATA.benchmarks.length);
+  for (const [index, b] of DATA.benchmarks.entries()) {
+    const built = series.map((one) => {
+      const mine = DATA.gaps.filter((g) => g.task === b.key && g.method === one.name && g.n_used === state.items);
+      if (!mine.length) missing.push(one.label);
+      return {label: one.label, color: one.color, points: mine.map((g) => ({i: g.bin, y: g.right, lo: g.right_lo, hi: g.right_hi,
+        lines: [{value: pct(g.right), label: 'in the right order'}, {value: pct(g.right_lo) + ' to ' + pct(g.right_hi), label: '95% interval'}, {value: String(g.pairs), label: 'pairs, gap ' + g.gap}]}))};
+    });
+    const lowest = Math.min(0.4, ...built.flatMap((one) => one.points.map((p) => has(p.lo) ? p.lo : p.y)));
+    xyChart(cells[index], {title: b.label + ' · ' + state.items + ' items', xs: DATA.gapLabels, xLabels: DATA.gapLabels.map((l) => l.replace(' to ', '–').replace('under ', '< ').replace(' or more', '+')),
+      xLabelsShort: ['<.005', '.005–.01', '.01–.02', '.02–.05', '.05+'], categorical: true, xTitle: 'True gap between the two models', yLabel: 'Share in the right order', yFmt: (v) => Math.round(v * 100) + '%', yMax: 1.0,
+      domain: [lowest, 1], refY: 0.5, series: built});
+    body.push({group: b.label});
+    for (const one of series) {
+      const r = row(b.key, one.name, state.items);
+      body.push([one.label, ...DATA.gapLabels.map((_, k) => { const g = DATA.gaps.find((q) => q.task === b.key && q.method === one.name && q.n_used === state.items && q.bin === k); return g ? pct(g.right) + ' (' + g.pairs + ')' : '–'; }), r ? f3(r.gap90) : '–']);
+    }
+  }
+  tableOf($('gaps-table'), ['Method', ...DATA.gapLabels.map((l) => 'gap ' + l), 'gap told apart 90%'], body);
+  const uniq = [...new Set(missing)];
+  $('gaps-caption').textContent = 'Cells of the table: share in the right order (number of pairs). Whiskers: 95% intervals from resampling the splits.'
+    + (uniq.length ? ' Not run with ' + state.items + ' items: ' + uniq.join('; ') + '.' : '');
+}
+
+// ---------------------------------------------------------------- 5. score against ranking
+function renderScatter() {
+  legend($('scatter-legend'), GROUPS.map((g, i) => ({label: g.label, color: COLORS[i]})));
+  const host = $('scatter'); host.replaceChildren();
+  const points = [];
+  for (const b of DATA.benchmarks) {
+    const ref = row(b.key, REF, state.items);
+    if (!ref) continue;
+    for (const r of DATA.rows.filter((q) => q.task === b.key && q.n_used === state.items && has(q.score_efficiency))) {
+      points.push({b: b.key, x: r.score_efficiency, y: r.tau_far - ref.tau_far, r, g: groupOf(r.method)});
+    }
+  }
+  if (!points.length) { host.append(h('p', {class: 'caption', text: 'Nothing to draw.'})); return; }
+  const xLo = Math.min(...points.map((p) => p.x), 1), xHi = Math.max(...points.map((p) => p.x), 1);
+  const yLo = Math.min(...points.map((p) => p.y), 0), yHi = Math.max(...points.map((p) => p.y), 0);
+  const cells = panelCells(host, DATA.benchmarks.length);
+  for (const [index, b] of DATA.benchmarks.entries()) {
+    const mine = points.filter((p) => p.b === b.key);
+    const cell = cells[index];
+    const width = widthOf(cell, 520), height = 320, left = 52, right = width - 14, top = 26, bottom = height - 44;
+    const xs = logScale(xLo, xHi, left, right), ys = linear(yLo, yHi, bottom, top, {fmt: (v) => signed(v, 2)});
+    const svg = s('svg', {width, height, viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': b.label + ': efficiency for the score against the gain in ranking'});
+    svg.append(s('text', {x: left, y: 14, class: 'paneltitle', text: b.label + ' · ' + state.items + ' items'}));
+    for (const t of ys.ticks) {
+      svg.append(s('line', {x1: left, x2: right, y1: ys.x(t), y2: ys.x(t), stroke: 'var(--grid)', 'stroke-width': 1}));
+      svg.append(s('text', {x: left - 6, y: ys.x(t) + 4, 'text-anchor': 'end', class: 'tick', text: ys.label(t)}));
+    }
+    for (const t of xs.ticks) {
+      svg.append(s('line', {x1: xs.x(t), x2: xs.x(t), y1: top, y2: bottom, stroke: 'var(--grid)', 'stroke-width': 1}));
+      svg.append(s('text', {x: xs.x(t), y: bottom + 16, 'text-anchor': 'middle', class: 'tick', text: xs.label(t)}));
+    }
+    svg.append(s('line', {x1: xs.x(1), x2: xs.x(1), y1: top, y2: bottom, stroke: 'var(--axis)', 'stroke-width': 1.5}));
+    svg.append(s('line', {x1: left, x2: right, y1: ys.x(0), y2: ys.x(0), stroke: 'var(--axis)', 'stroke-width': 1.5}));
+    svg.append(s('text', {x: (left + right) / 2, y: bottom + 36, 'text-anchor': 'middle', text: 'Efficiency for the score (log scale)'}));
+    svg.append(s('text', {x: 12, y: (top + bottom) / 2, 'text-anchor': 'middle', transform: 'rotate(-90 12 ' + (top + bottom) / 2 + ')', text: "Tau gain over a random sample"}));
+    for (const p of mine) {
+      const cx = xs.x(p.x), cy = ys.x(p.y);
+      svg.append(s('circle', {cx, cy, r: 6.5, fill: 'var(--surface-1)'}), s('circle', {cx, cy, r: 4.5, fill: COLORS[p.g], opacity: 0.9}));
+      const hit = s('circle', {cx, cy, r: 9, fill: 'transparent'});
+      hover(hit, fullName(p.r.method), [{color: COLORS[p.g], value: f2(p.x), label: 'efficiency for the score'},
+        {value: signed(p.y, 3), label: "tau against a random sample's mean"}, {value: f3(p.r.tau_far), label: "Kendall's tau, near-ties dropped"}]);
+      svg.append(hit);
+    }
+    cell.append(svg);
+  }
+}
+
+// ---------------------------------------------------------------- 6. models misplaced
+function step(v, max) { return Math.max(0, Math.min(6, Math.floor(v / (max || 1) * 7 - 1e-9))); }
+function renderHeat() {
+  $('heat-controls').replaceChildren(segmented('Columns: every method of', Object.entries(SELECTORS).map(([k, v]) => [k, v.split(' (')[0]]), state.heatSelector, (v) => { state.heatSelector = v; renderHeat(); }));
+  const cols = [REF, ...[...new Set(DATA.rows.filter((r) => r.task === state.task && r.n_used === state.items && DATA.methods[r.method].selector === state.heatSelector && r.method !== REF).map((r) => r.method))]
+    .sort((a, b) => fullName(a).localeCompare(fullName(b)))];
+  const cells = DATA.models.filter((r) => r.task === state.task && r.n_used === state.items && cols.includes(r.method));
+  const host = $('heat'); host.replaceChildren();
+  if (cols.length < 2 && !cells.length) { host.append(h('p', {class: 'caption', text: 'No method of this selector used ' + state.items + ' items.'})); $('heat-scale').replaceChildren(); return; }
+  const models = [...new Set(cells.map((c) => c.model))].sort((a, b) => cells.find((c) => c.model === b).truth - cells.find((c) => c.model === a).truth);
+  const max = Math.max(...cells.map((c) => c.shift), 0.5);
+  const scale = h('div', {class: 'scale'}, h('span', {text: '0'}), ...[0, 1, 2, 3, 4, 5, 6].map((k) => h('i', {style: 'background:var(--seq-' + k + ')'})), h('span', {text: f2(max) + ' ranks'}));
+  $('heat-scale').replaceChildren(scale);
+  const table = h('table', {class: 'heat'});
+  table.append(h('tr', {}, h('th', {class: 'text', text: 'Model (true score)'}), cols.map((c) => h('th', {text: c === REF ? 'Random sample · Mean (reference)' : describe(c) + (DATA.methods[c].extra ? ' (+ 50)' : '')}))));
+  for (const model of models) {
+    const tr = h('tr', {}, h('td', {class: 'text', text: SHORT(model) + ' (' + f3(cells.find((c) => c.model === model).truth) + ')'}));
+    for (const c of cols) {
+      const cell = cells.find((q) => q.model === model && q.method === c);
+      if (!cell) { tr.append(h('td', {class: 'cell', text: '–'})); continue; }
+      const k = step(cell.shift, max);
+      const td = h('td', {class: 'cell', text: f2(cell.shift), style: 'background:var(--seq-' + k + ');color:var(--seq-ink-' + k + ')'});
+      hover(td, model, [{value: f2(cell.shift), label: 'mean rank shift, ' + fullName(c)}, {value: String(cell.splits), label: 'splits it is a target in'}]);
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+  host.append(table);
+}
+function renderSplit() {
+  const names = DATA.slots[state.task].names, truth = DATA.slots[state.task].truth;
+  const splits = names.length / 10;
+  const choices = [REF, ...state.compare];
+  const method = choices[Math.min(state.splitMethod, choices.length - 1)];
+  $('split-controls').replaceChildren(
+    segmented('Split', Array.from({length: splits}, (_, i) => [i, String(i + 1)]), state.split, (v) => { state.split = Number(v); renderSplit(); }),
+    segmented('Method', choices.map((m, i) => [i, i === 0 ? 'Reference' : 'Compare ' + i]), state.splitMethod, (v) => { state.splitMethod = Number(v); renderSplit(); }));
+  const r = row(state.task, method, state.items);
+  $('split-title').textContent = 'Split ' + (state.split + 1) + ' · ' + fullName(method) + ' · ' + state.items + ' items';
+  const host = $('split'); host.replaceChildren();
+  legend($('split-legend'), [{label: 'true rank', kind: 'ring'}, {label: 'estimated rank: median, and 10th to 90th percentile over the replications', color: 'var(--series-1)'}]);
+  const ranks = r ? DATA.ranks[state.task + '|' + method + '|' + r.n] : null;
+  if (!ranks) { host.append(h('p', {class: 'caption', text: 'This method did not use ' + state.items + ' items.'})); $('split-table').replaceChildren(); return; }
+  const slots = Array.from({length: 10}, (_, k) => 10 * state.split + k).sort((a, b) => truth[b] - truth[a]);
+  const width = widthOf(host, 700), rowH = 26, labelW = Math.min(300, width * 0.42), left = labelW + 12, right = width - 16, height = 10 * rowH + 50, bottom = 10 * rowH + 6;
+  const x = (rank) => left + (rank - 0.5) / 10 * (right - left);
+  const svg = s('svg', {width, height, viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': 'true and estimated ranks of the 10 models of the split'});
+  for (let k = 1; k <= 10; k++) {
+    svg.append(s('line', {x1: x(k), x2: x(k), y1: 4, y2: bottom, stroke: 'var(--grid)', 'stroke-width': 1}));
+    svg.append(s('text', {x: x(k), y: bottom + 15, 'text-anchor': 'middle', class: 'tick', text: String(k)}));
+  }
+  svg.append(s('text', {x: (left + right) / 2, y: bottom + 34, 'text-anchor': 'middle', text: 'Rank among the 10 (1 = best)'}));
+  const body = [];
+  slots.forEach((slot, k) => {
+    const [trueRank, p10, p50, p90] = ranks[slot];
+    const mid = 6 + k * rowH + rowH / 2, label = SHORT(names[slot]) + ' (' + f3(truth[slot]) + ')';
+    svg.append(s('text', {x: labelW, y: mid + 4, 'text-anchor': 'end', class: 'rowlabel', text: label}));
+    svg.append(s('line', {x1: x(p10), x2: x(p90), y1: mid, y2: mid, stroke: 'var(--series-1)', 'stroke-width': 6, 'stroke-linecap': 'round', opacity: 0.35}));
+    svg.append(s('circle', {cx: x(p50), cy: mid, r: 6.5, fill: 'var(--surface-1)'}), s('circle', {cx: x(p50), cy: mid, r: 4.5, fill: 'var(--series-1)'}));
+    svg.append(s('circle', {cx: x(trueRank), cy: mid, r: 7, fill: 'none', stroke: 'var(--text-primary)', 'stroke-width': 2}));
+    const band = s('rect', {x: 0, y: mid - rowH / 2, width, height: rowH, fill: 'transparent'});
+    hover(band, names[slot], [{value: String(trueRank), label: 'true rank'}, {value: String(p50), label: 'median estimated rank'}, {value: p10 + ' to ' + p90, label: '10th to 90th percentile'}]);
+    svg.append(band);
+    body.push([label, String(trueRank), String(p50), p10 + ' to ' + p90]);
+  });
+  host.append(svg);
+  tableOf($('split-table'), ['Model (true score)', 'True rank', 'Median estimated rank', '10th to 90th percentile'], body);
+}
+
+// ---------------------------------------------------------------- 7. table
+const COLUMNS = [
+  ['method', 'Method', (r) => fullName(r.method), true], ['task', 'Benchmark', (r) => BENCH[r.task], true],
+  ['n_used', 'Items used', (r) => r.n_used], ['tau_far', 'tau, near-ties dropped', (r) => f3(r.tau_far)], ['tau_b', "Kendall's tau-b", (r) => f3(r.tau_b)],
+  ['spearman', "Spearman's rho", (r) => f3(r.spearman)], ['top1', 'True best first', (r) => pct(r.top1)], ['top3', 'Top 3 found', (r) => pct(r.top3)],
+  ['regret', 'Regret', (r) => f4(r.regret)], ['shift_mean', 'Mean rank shift', (r) => f2(r.shift_mean)], ['shift_worst', 'Worst rank shift', (r) => f2(r.shift_worst)],
+  ['gap90', 'Gap told apart 90%', (r) => f3(r.gap90)], ['rank_efficiency', 'Ranking efficiency', (r) => has(r.rank_efficiency) ? f2(r.rank_efficiency) : r.equiv_flag + ' items'],
+  ['diff_efficiency', 'Efficiency, difference', (r) => f2(r.diff_efficiency)], ['score_efficiency', 'Efficiency, score', (r) => f2(r.score_efficiency)],
+  ['estimator', 'Estimator used', (r) => r.estimator || '–', true],
+];
+function renderTable() {
+  const search = h('input', {type: 'search', placeholder: 'Find a method…', 'aria-label': 'Find a method', value: state.tableText,
+    oninput: (e) => { state.tableText = e.target.value; drawTable(); }});
+  $('table-controls').replaceChildren(
+    segmented('Rows', [['selected', 'Benchmark and items chosen above'], ['all', 'All']], state.tableScope, (v) => { state.tableScope = v; renderTable(); }),
+    segmented('Selector', [['all', 'All'], ...Object.entries(SELECTORS).map(([k, v]) => [k, v.split(' (')[0]])], state.tableSelector, (v) => { state.tableSelector = v; renderTable(); }),
+    h('div', {class: 'control'}, search));
+  drawTable();
+}
+function drawTable() {
+  const text = state.tableText.trim().toLowerCase();
+  const list = DATA.rows.filter((r) => (state.tableScope === 'all' || (r.task === state.task && r.n_used === state.items))
+    && (state.tableSelector === 'all' || DATA.methods[r.method].selector === state.tableSelector)
+    && (!text || (fullName(r.method) + ' ' + r.method + ' ' + r.estimator).toLowerCase().includes(text)));
+  const key = state.sort, dir = state.dir;
+  // a bound sorts just past its value: ">150 items" above 150 / n, "<30 items" at the bottom
+  const sortValue = (r) => {
+    if (key === 'method') return fullName(r.method);
+    if (key === 'rank_efficiency' && !has(r.rank_efficiency)) return r.equiv_flag[0] === '>' ? Number(r.equiv_flag.slice(1)) / r.n_used + 1e-6 : 0;
+    return r[key];
+  };
+  list.sort((a, b) => {
+    const x = sortValue(a), y = sortValue(b);
+    if (!has(x) || x === '') return 1; if (!has(y) || y === '') return -1;
+    return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y))) * dir;
+  });
+  $('table-count').textContent = list.length + ' rows. Sorted by ' + COLUMNS.find((c) => c[0] === key)[1].toLowerCase() + (dir < 0 ? ', largest first.' : ', smallest first.');
+  const table = $('table'); table.replaceChildren();
+  table.append(h('tr', {}, h('th', {text: '#'}), COLUMNS.map(([k, label, , isText]) => h('th', {class: isText ? 'text' : '', 'aria-sort': k === key ? (dir < 0 ? 'descending' : 'ascending') : 'none'},
+    h('button', {type: 'button', text: label + (k === key ? (dir < 0 ? ' ▼' : ' ▲') : ''), onclick: () => {
+      if (state.sort === k) state.dir = -state.dir; else { state.sort = k; state.dir = ['regret', 'shift_mean', 'shift_worst', 'gap90'].includes(k) || isText ? 1 : -1; }
+      drawTable(); }})))));
+  list.forEach((r, i) => table.append(h('tr', {}, h('td', {text: i + 1}), COLUMNS.map(([, , get, isText]) => h('td', {class: isText ? 'text' : '', text: get(r)})))));
+}
+
+// ---------------------------------------------------------------- all
+function renderAll() {
+  renderFilters(); renderIntro(); renderForest(); renderItems(); renderGaps(); renderScatter(); renderHeat(); renderSplit(); renderTable();
+}
+renderAll();
+let resizing = null;
+window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { renderForest(); renderItems(); renderGaps(); renderScatter(); renderSplit(); }, 150); });
+</script>
+</body>
+</html>

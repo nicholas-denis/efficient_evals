@@ -1,0 +1,11 @@
+node_modules/
+_site/
+.quarto/
+assets/vendor/
+index_files/
+
+/.quarto/
+**/*.quarto_ipynb
+
+# npm run export (files to send; rebuild them from the deck)
+export/
