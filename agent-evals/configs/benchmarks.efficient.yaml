@@ -1,0 +1,12 @@
+swe_bench_verified:
+  task: swe_bench_verified
+  inspect:
+    task: inspect_evals/swe_bench
+    args:
+      dataset: princeton-nlp/SWE-bench_Verified
+    scorer: swe_bench_scorer
+  borrowed_history:
+    context:
+      harness: swe-bench-leaderboard
+      split: verified
+      revision: 40f164d5b8f1d249bf95a6df8b74b577fd8e519d

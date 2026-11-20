@@ -195,6 +195,7 @@ def run(args: argparse.Namespace) -> int:
         return 0
 
     all_ok = True
+    generate = {"max_retries": 2, "timeout": 120, **getattr(args, "generate", {})}
     for name in names:
         print(f"Evaluating {name}: {len(ids)} samples with {args.model}", flush=True)
         try:
@@ -220,9 +221,8 @@ def run(args: argparse.Namespace) -> int:
                 max_tasks=1,
                 fail_on_error=False,
                 retry_on_error=0,
-                max_retries=2,
-                timeout=120,
                 display="plain",
+                **generate,
             )
             manifest["agents"][name] = [summarize(log) for log in logs]
             if not logs or any(log.status != "success" or any(s.error for s in log.samples or []) for log in logs):

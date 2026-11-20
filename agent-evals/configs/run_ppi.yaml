@@ -1,0 +1,19 @@
+definitions: agent-evals/configs/benchmarks.efficient.yaml
+benchmarks: [swe_bench_verified]
+models:
+  - {name: python, model: openai/gpt-6.1-terra}
+  - {name: codex, model: openai/gpt-6.1-terra}
+endpoint:
+  inspect_prefix: openai-api/las
+  api_key_env: OPENAI_API_KEY
+history_strict: false
+min_history: 5
+seed: 42
+method:
+  name: ppi
+  n: 25
+  selectors: [{kind: srs}]
+  estimator:
+    kind: ppi
+    predictor: {kind: item_mean}
+output: agent-evals/results/ppi.csv

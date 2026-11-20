@@ -217,6 +217,58 @@ tasks, installing their extras first. The task retains its setup, dataset,
 sandbox and scorer. A repository-editing CLI needs a benchmark that supplies an
 appropriate filesystem environment and grades file changes.
 
+## Sampled runs and PPI
+
+From the repository root, install both local packages in one environment.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e . -e './agent-evals[dev]'
+```
+
+`agent-efficient-evals` reads the shared framework's run and benchmark YAML
+formats. In CLI mode, `models[].name` selects a profile from
+[`configs/agents.json`](configs/agents.json) or `--agents-config`. The
+`model` and `endpoint` fields configure the backing model. The cache
+distinguishes agent profiles, uploaded code, backing models and run budgets.
+Version the benchmark definition when a prebuilt image or another external
+runtime changes under the same name.
+
+The SWE-bench Verified example uses `item_mean`, the fraction of archived
+systems that solved each task. The import command below downloads five
+published, complete leaderboard results from the pinned archive revision and
+stores them as borrowed history in the shared cache. It checks the resolved
+IDs against the full 500-item Inspect dataset. The target agents' scores are
+cached under the Inspect benchmark definition. Set the backing model and
+endpoint in the run YAML and configure the endpoint credentials in the
+environment, the root `.env`, or `agent-evals/.env`.
+[Example run](configs/run_ppi.yaml) · [SWE-bench archive](https://github.com/SWE-bench/experiments)
+
+```bash
+.venv/bin/python -m agent_evals.swe_bench_history agent-evals/configs/run_ppi.yaml
+.venv/bin/agent-efficient-evals agent-evals/configs/run_ppi.yaml --build-agent-images --batch-size 1 --dry-run
+.venv/bin/agent-efficient-evals agent-evals/configs/run_ppi.yaml --build-agent-images --batch-size 1
+```
+
+To run other benchmarks, add their Inspect task, arguments, and scorer to the
+benchmark definitions and list them in `benchmarks` in the run YAML. A scorer
+field can be selected with `scorer: scorer_name/value_name`. For benchmarks
+with no archive, you can seed history by running a cheaper configuration over
+every item with the `method` block removed. Set `min_history` to the number of
+complete historical configurations available. Keep the history fixed when
+comparing runs. The current PPI
+estimator targets an unweighted mean of per-item scores in `[0, 1]` and returns
+an approximate t interval with a finite-population correction. It requires
+a simple random sample and predictions independent of the scores used for
+correction. To compare with sample-only inference or start without history,
+use `estimator: {kind: srs_mean, interval: t}` with the same seed and sample
+size. The shared cache reuses the scores.
+
+Omit `--build-agent-images` for benchmarks whose sandboxes already have the
+CLI runtime. A CLI profile must suit the benchmark's sandbox and how it scores
+outputs. Use `--native` to run the benchmark's own Inspect solver instead,
+with the same sampling and estimation configuration.
+
 ## Validation
 
 ```bash
