@@ -1,0 +1,24 @@
+{
+  "name": "efficient-evals-slides",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Demo deck for efficient-evals: written in Quarto (reveal.js), served by Express.",
+  "type": "module",
+  "scripts": {
+    "postinstall": "node scripts/vendor.mjs",
+    "data": "cd ../.. && uv run --no-sync python reports/slides/build_data.py",
+    "render": "quarto render",
+    "start": "node server.js",
+    "serve": "quarto render && node server.js",
+    "preview": "quarto preview",
+    "export": "node scripts/export.mjs"
+  },
+  "dependencies": {
+    "@observablehq/plot": "0.6.17",
+    "d3": "7.9.0",
+    "express": "5.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

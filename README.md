@@ -15,6 +15,9 @@ of any selector with any compatible estimator on cached results, driven by one Y
 first [report](reports/bestrand_coverage/index.html) is built from saved replications; the
 report of the history experiment, `reports/analysis.html`, is built by
 `scripts/build_analysis.py` from whatever has finished. 
+What its results say is in [docs/history_experiment_results.md](docs/history_experiment_results.md).
+How well each method ranks the models is in [docs/ranking_results.md](docs/ranking_results.md)
+(page: `reports/ranking.html`, built by `scripts/build_ranking.py`).
 [docs/tutorial.md](docs/tutorial.md) follows one study through the code step by step. The
 [Wiki](#wiki) explains each piece, and [docs/methods.md](docs/methods.md) explains how they fit
 together. Models can be run on benchmarks through Inspect, with every score cached so that
@@ -1322,6 +1325,34 @@ itself. Such a page carries a banner on every screen. Never present it as result
 a page built by one command from whatever has finished keeps the results and their
 presentation from drifting apart.
 
+### Ranking the models: `scripts/build_ranking.py`
+
+**What.** For every method of one arm of the history experiment (default: own), how well its
+estimates put the target models in their true order:
+
+```bash
+uv run --no-sync python scripts/build_ranking.py                 # own arm -> reports/ranking.html
+uv run --no-sync python scripts/build_ranking.py --arm mixed --out reports/ranking_mixed.html
+```
+
+In each split the 10 target models are scored on the same items in every replication, so a
+replication gives one estimated ranking of 10 models; their scores on the full benchmark give
+the true ranking. The script reads the saved replications (`data/replays/models_run_here_<arm>/`)
+and the arm's summary CSV, and writes:
+
+| File | Content |
+|---|---|
+| `reports/ranking_<arm>.csv` | one row per method, benchmark and budget: Kendall's tau without near-ties (pairs under 0.005 apart dropped, tied estimates counted half), tau-b, Spearman's rho, top-1, top 3, regret, rank shift, the gap told apart 90% of the time, ranking efficiency, efficiency for a difference, and the efficiency for the score from the main summary; 95% intervals from resampling the splits |
+| `reports/ranking_<arm>_gaps.csv` | share of pairs in the right order, by true gap |
+| `reports/ranking_<arm>_models.csv` | each model's mean distance from its true rank |
+| `reports/ranking.html` | the page: every method at the same number of items, the measure against items, pairs by gap, score accuracy against ranking accuracy, which models get misplaced, and a sortable table |
+
+What the results say is in [docs/ranking_results.md](docs/ranking_results.md).
+
+**Why.** Estimating a score and ordering models are different aims: a method can estimate a
+score badly and order models well, or the reverse. Ranking needs only point estimates, so
+every method is compared, including those with no interval.
+
 ### Replaying predictors: `replay_predictors`, `scripts/replay_predictors.py`
 
 **What.** A replay of the predictors alone, with no estimator: how good are the predictions?
@@ -1799,9 +1830,10 @@ also run on it, so they need no downloaded data.
 | Piece | Status |
 |---|---|
 | Results of the leave-one-out test on the models run here, of the focused draw, and of the realistic splits | planned: [docs/planned_experiments.md](docs/planned_experiments.md) |
-| Prediction-powered estimators on real data | built and checked on simulated data; no study on cached benchmarks or on the models run here yet |
+| Prediction-powered estimators on real data | built and checked on simulated data; studied on the models run here in the history experiment (below) |
 | Results on other benchmarks handed to `selected_sources` in a single-task replay or a run | not yet; a study of a suite does it |
-| The history experiment on the models run here (four arms) | running; `scripts/build_analysis.py` builds its report, `reports/analysis.html`, from whatever has finished: [docs/planned_experiments.md](docs/planned_experiments.md) |
+| The history experiment on the models run here (four arms) | done on 2026-11-20, every arm with all its methods. Results: [docs/history_experiment_results.md](docs/history_experiment_results.md); report: `reports/analysis.html`, built by `scripts/build_analysis.py`; design: [docs/planned_experiments.md](docs/planned_experiments.md) |
+| How well each method ranks the models (own arm) | done on 2026-11-20 from the saved replications: [docs/ranking_results.md](docs/ranking_results.md); page `reports/ranking.html`, built by `scripts/build_ranking.py`. The other arms: `--arm`, not yet read |
 | Reference check of the PPI formulas against the PPI authors' package | not yet |
 | Active and adaptive selection (active inference, adaptive testing) | the stage after |
 | Item weights in the tinyBenchmarks methods, BestRand and anchor points | the abstraction is in; these methods have not opted in yet |
@@ -1836,10 +1868,12 @@ src/efficient_evals/
 configs/      # cache_imports.yaml: what goes into the cache; replay_*.yaml: replay studies;
               # benchmarks.yaml: what each benchmark is; run_*.yaml: runs of models; item_maps/
 reports/      # summary tables written by studies; analysis.html, the report of the history
-              # experiment; bestrand_coverage/index.html, an earlier report
+              # experiment; ranking.html and ranking_*.csv, how well methods rank the models;
+              # bestrand_coverage/index.html, an earlier report
 scripts/      # fetch_*.py, build_cache.py: data; replay.py, summarize_study.py: studies of methods;
               # replay_predictors.py: predictors on their own; build_analysis.py (with
-              # analysis_template.html): the report; run.py, item_maps.py: running models through
+              # analysis_template.html): the report; build_ranking.py (with ranking_template.html):
+              # the ranking report; run.py, item_maps.py: running models through
               # Inspect; report_*.py, check_*.py
 tests/        # automated tests
 docs/         # tutorial.md: one study followed from the command line to the last number;

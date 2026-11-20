@@ -742,3 +742,33 @@ To add a section: write a `render...` function in the template that reads `DATA.
 `find` or `rows`, add its container to the page, and call it from `renderAll`. To report another
 experiment: its method names need a `parse_method` of their own.
 
+## 21. Ranking: from saved replications to the order of the models
+
+`scripts/build_ranking.py` and `scripts/ranking_template.html`. Unlike the report of section
+20, this one goes back to the saved replications (`ReplayResult` files): a ranking needs the
+estimates of all the targets of a split in the same replication, which a summary row does not
+hold.
+
+| Piece | Role |
+|---|---|
+| `load(path)` | the meta (method, budgets, targets), the true scores and the errors [budget, replication, target] of one saved method |
+| `one_split(truth, error, jitter)` | every measure for the 10 targets of one split: Kendall's tau-b; tau over the pairs at least `NEAR` apart (a tie in the estimates counts as half right); Spearman's rho; top-1, top 3 and regret, ties broken at random by `jitter`; rank shift; pairs in the right order by true gap; the squared error of each pairwise difference; each target's true rank and the spread of its estimated rank |
+| `gap_scale(parts)` | s in P(right order) = Φ(gap / s), fitted by maximum likelihood to every pair; the gap told apart 90% of the time is 1.28 s |
+| `equivalent(budgets, curve, value)` | the number of random items whose plain mean gives `value` of tau, interpolated on log n between the budgets the random sample was run at; a flag where it lies outside them |
+| `build(repo, arm)` | for each benchmark, method and budget: the measures averaged over replications, then splits, with 95% intervals from resampling the splits (`DRAWS`); the reference is the plain mean of a random sample (`REFERENCE`) |
+
+Rules:
+
+- **Targets must match.** Every method of an arm must have the same targets in the same
+  order; the script refuses otherwise. Splits are blocks of 10 targets, as `own_split` writes
+  them.
+- **Ties are rounded, not guessed.** Errors are saved as float32, so estimates are rounded to
+  `ROUND` decimals before ties are counted.
+- **One split is one unit.** Every measure is a mean over a split's replications first, so
+  methods with 20 and 100 replications weigh each split the same.
+- **Estimates are never pooled over benchmarks.**
+
+The page reuses the tokens, helpers and charting rules of `analysis_template.html`: at most
+three compared methods plus the reference in one plot, a legend and a table under every figure,
+and a sequential one-hue scale for the rank-shift table. Tests: `tests/test_build_ranking.py`.
+
